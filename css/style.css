@@ -499,6 +499,225 @@ h1, h2, h3, .kicker, .btn, .pill, .bottom-nav { font-family: var(--font-title); 
   background: var(--yellow); color: var(--navy) !important; font-family: var(--font-title); font-weight: 800;
 }
 
+/* ---------- Ofensiva ---------- */
+.pill-streak { background: rgba(255, 255, 255, .12); color: #fff; border: 1.5px solid rgba(255, 255, 255, .25); padding-left: 12px; }
+.pill-streak > span:first-child { filter: grayscale(1); opacity: .55; }
+.pill-streak.is-lit { background: rgba(245, 130, 60, .25); border-color: #F5A04C; }
+.pill-streak.is-lit > span:first-child { filter: none; opacity: 1; }
+
+/* ---------- Planeta bloqueado ---------- */
+.planet-art, .planet-mini { position: relative; }
+.planet-art.is-locked svg, .planet-mini.is-locked svg { filter: grayscale(1) brightness(.5); }
+.planet-lock {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 64px; height: 64px; border-radius: 50%;
+  display: grid; place-items: center; background: rgba(15, 26, 74, .8); color: #fff; border: 2px solid rgba(255, 255, 255, .5);
+}
+.planet-lock .ic { width: 30px; height: 30px; }
+.btn-explore.is-locked {
+  display: inline-flex; align-items: center; gap: 10px; background: #4A4F70; color: #D7DAEA; box-shadow: 0 6px 0 #33375A; cursor: not-allowed;
+}
+.btn-explore.is-locked:hover { transform: none; }
+.lock-hint { margin: 12px 0 0; max-width: 34ch; color: var(--on-dark); font-size: .9rem; }
+.locked-box { margin: 30px auto 0; max-width: 520px; text-align: center; }
+.locked-box .planet-mini { width: 160px; height: 160px; margin: 0 auto; }
+.locked-box .lead { margin: 8px auto 20px; }
+
+/* ---------- Estrela cadente ---------- */
+.shooting-star { border: 0; background: none; cursor: pointer; padding: 0; }
+.ss-svg { width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 0 10px rgba(245, 200, 76, .8)); }
+.shooting-star .ss-svg { animation: shoot 2.4s ease-in-out infinite; }
+@keyframes shoot {
+  0% { transform: translate(-30px, 18px) scale(.8); opacity: 0; }
+  20% { opacity: 1; }
+  60% { transform: translate(8px, -6px) scale(1.05); opacity: 1; }
+  100% { transform: translate(14px, -10px) scale(1); opacity: .9; }
+}
+.shooting-star:focus-visible { outline-offset: 6px; border-radius: 12px; }
+.home-star { position: absolute; right: -40px; top: -10px; width: 110px; height: 56px; z-index: 2; }
+.star-invite {
+  display: flex; align-items: center; gap: 14px; margin: 16px 0 4px; padding: 12px 14px; border-radius: 14px;
+  background: linear-gradient(135deg, #1B2366, #3A1C6E); color: #fff; text-align: left;
+}
+.star-invite .shooting-star { flex: none; width: 96px; height: 50px; }
+.star-invite p { margin: 0; color: #fff !important; font-size: .9rem; }
+.reward-reveal { text-align: center; }
+.reward-icon { width: 110px; height: 110px; margin: 0 auto 6px; animation: spinIn .9s cubic-bezier(.2, 1.2, .4, 1); }
+.reward-icon svg { width: 100%; height: 100%; }
+.voucher {
+  display: grid; gap: 2px; margin: 14px auto 0; padding: 12px 18px; max-width: 280px; border-radius: 14px;
+  border: 2px dashed var(--purple-2); background: #FAF6FF;
+}
+.voucher span { font-size: .75rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+.voucher b { font-family: ui-monospace, Consolas, monospace; font-size: 1.5rem; letter-spacing: .12em; color: var(--purple); }
+.voucher small { color: var(--teal-ink); font-weight: 700; }
+
+/* ---------- Caminho dentro do planeta ---------- */
+.trail { position: relative; max-width: 760px; margin: 20px auto 10px; }
+.trail-road { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.trail-road path { fill: none; vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.road-base { stroke: rgba(255, 255, 255, .14); stroke-width: 34px; }
+.road-done { stroke: rgba(60, 195, 181, .55); stroke-width: 34px; }
+.road-dash { stroke: rgba(255, 255, 255, .55); stroke-width: 3px; stroke-dasharray: 2 14; }
+.trail-start {
+  position: absolute; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 14px; border-radius: 99px; background: var(--yellow); color: var(--navy);
+  font-family: var(--font-title); font-weight: 800; font-size: .8rem; z-index: 1;
+}
+.trail-nodes { list-style: none; margin: 0; padding: 0; }
+.tnode { position: absolute; width: 80px; height: 80px; transform: translateX(-50%); z-index: 1; }
+.tnode-link { display: block; width: 80px; height: 80px; position: relative; color: inherit; text-decoration: none; }
+.tnode-dot {
+  width: 80px; height: 80px; border-radius: 50%; display: grid; place-items: center; border: 5px solid #fff;
+  font-family: var(--font-title); font-weight: 800; font-size: 1.6rem; box-shadow: 0 8px 0 rgba(0, 0, 0, .28);
+  transition: transform .15s;
+}
+.tnode-link:hover .tnode-dot { transform: translateY(-3px); }
+.tnode-dot .ic { width: 32px; height: 32px; stroke-width: 3; }
+.tnode.is-done .tnode-dot { background: var(--teal); color: var(--navy); }
+.tnode.is-open .tnode-dot { background: var(--yellow); color: var(--navy); }
+.tnode.is-current .tnode-dot { animation: pulse 2.2s infinite; }
+.tnode.is-locked .tnode-dot { background: #4A3A78; color: #D7CCF5; border-color: #8A79BE; }
+.tnode-me {
+  position: absolute; left: -14px; top: -16px; width: 42px; height: 42px; border-radius: 50%; overflow: hidden;
+  border: 3px solid #fff; box-shadow: var(--shadow); animation: float 3s ease-in-out infinite;
+}
+.tnode-me svg { width: 100%; height: 100%; display: block; }
+.tnode-card {
+  position: absolute; top: 50%; transform: translateY(-50%); width: clamp(150px, 40vw, 280px);
+  display: grid; gap: 2px; padding: 12px 14px; border-radius: 16px; background: #fff; color: var(--ink); box-shadow: var(--shadow);
+}
+.tnode-card.side-r { left: calc(100% + 14px); }
+.tnode-card.side-l { right: calc(100% + 14px); }
+.tnode.is-locked .tnode-card { background: var(--light); }
+.tnode-card .step-title { font-size: 1rem; }
+.tq { font-weight: 700; color: var(--purple); }
+.tq.ok { color: var(--teal-ink); }
+.trail-end { position: absolute; left: 50%; transform: translateX(-50%); width: min(92%, 380px); display: flex; flex-direction: column; align-items: center; text-align: center; z-index: 1; }
+.trail-star { width: 150px; height: 76px; }
+.trail-end-text { margin: 6px 0 0; color: #fff; }
+.trail-prize {
+  display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 16px; border-radius: 16px; text-align: left;
+  background: #fff; color: var(--ink); border: 0; font: inherit; box-shadow: var(--shadow);
+}
+button.trail-prize { cursor: pointer; }
+.trail-prize strong { display: block; font-family: var(--font-title); }
+.trail-prize small { color: var(--muted); font-size: .82rem; }
+.trail-prize-icon { flex: none; width: 52px; height: 52px; display: grid; place-items: center; border-radius: 14px; background: #2A1240; color: #fff; padding: 6px; }
+.trail-prize-icon svg { width: 100%; height: 100%; }
+.trail-prize-icon .ic { width: 26px; height: 26px; }
+.trail-prize.is-waiting { background: rgba(255, 255, 255, .1); color: #fff; border: 1.5px dashed rgba(255, 255, 255, .35); box-shadow: none; }
+.trail-prize.is-waiting small { color: var(--on-dark); }
+.reward-row { margin-top: 0; }
+
+/* ---------- Avaliação final ---------- */
+.exam-card { padding: 22px; border-radius: 18px; background: #fff; color: var(--ink); box-shadow: var(--shadow); }
+.exam-card > p { margin: 0 0 12px; color: #3A4066; }
+.exam-rules { list-style: none; margin: 0 0 16px; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.exam-rules li { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 99px; background: var(--light); font-size: .85rem; font-weight: 600; color: var(--muted); }
+.exam-rules .ic { width: 16px; height: 16px; color: var(--purple); }
+.exam-status { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 14px; padding: 12px 14px; border-radius: 14px; }
+.exam-status > .ic { width: 26px; height: 26px; flex: none; stroke-width: 2.5; }
+.exam-status strong { display: block; font-family: var(--font-title); }
+.exam-status span { font-size: .9rem; }
+.exam-status.ok { background: #E2F7F4; color: var(--teal-ink); }
+.exam-status.wait { background: #FFF6DA; color: #6E4D00; }
+.exam-card .btn-done { margin-top: 4px; }
+.exam-hist { margin-top: 16px; font-size: .9rem; color: var(--muted); }
+.exam-hist summary { cursor: pointer; font-weight: 700; }
+.reforco { margin: 0 0 14px; padding: 12px 14px; border-radius: 12px; background: var(--light); font-size: .9rem; color: #3A4066; text-align: left; }
+.reforco ul { margin: 6px 0 0; padding-left: 1.2em; }
+.reforco a { color: var(--purple); font-weight: 600; }
+.qz-opt.is-picked { border-color: var(--purple); background: #F4EEFF; }
+.qz-opt.is-picked b { background: var(--purple); color: #fff; }
+.modal-exam .progress { margin-top: 8px; }
+.exam-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 8px; margin: 12px 0; }
+.exam-cell {
+  display: flex; flex-direction: column; align-items: center; padding: 6px 0; border-radius: 10px; cursor: pointer;
+  border: 2px solid #F0B9B6; background: #FDECEC; color: #8A1C17; font: inherit; font-weight: 800;
+}
+.exam-cell small { font-size: .72rem; font-weight: 700; }
+.exam-cell.ok { border-color: #A6E3DB; background: #E2F7F4; color: var(--teal-ink); }
+
+/* ---------- Certificado ---------- */
+.cert-banner {
+  display: flex; align-items: center; gap: 12px; margin: 18px 0 0; padding: 14px 18px; border-radius: 16px;
+  background: linear-gradient(90deg, var(--yellow), #FFE29A); color: var(--navy); text-decoration: none; box-shadow: var(--shadow);
+}
+.cert-banner span { flex: 1; }
+.cert-banner .ic { width: 22px; height: 22px; stroke-width: 3; }
+.cert-req { list-style: none; padding: 0; margin: 18px 0; display: grid; gap: 10px; max-width: 520px; }
+.cert-req li { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 14px; background: rgba(255, 255, 255, .08); border: 1px solid rgba(255, 255, 255, .16); }
+.cert-req li.ok { background: rgba(60, 195, 181, .14); border-color: var(--teal); }
+.cert {
+  margin: 18px 0 8px; aspect-ratio: 297 / 210; width: 100%; max-width: 960px; border-radius: 10px; overflow: hidden;
+  background: #fff; color: var(--ink); box-shadow: 0 30px 80px rgba(0, 0, 0, .45);
+  -webkit-print-color-adjust: exact; print-color-adjust: exact;
+}
+.cert-in {
+  position: relative; height: 100%; margin: 0; padding: 4.5% 7%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+  border: 10px solid transparent; border-image: linear-gradient(135deg, var(--teal), var(--purple-2), var(--yellow)) 1;
+  background: radial-gradient(circle at 12% 8%, #F4EEFF 0, transparent 40%), radial-gradient(circle at 90% 92%, #E2F7F4 0, transparent 40%), #fff;
+  container-type: inline-size;
+}
+.cert-brand { display: flex; align-items: center; gap: 10px; font-family: var(--font-title); font-weight: 800; font-size: clamp(.8rem, 2.2cqi, 1.2rem); color: var(--purple); letter-spacing: .06em; text-transform: uppercase; }
+.cert-logo { width: clamp(28px, 6cqi, 56px); height: clamp(28px, 6cqi, 56px); }
+.cert-logo svg { width: 100%; height: 100%; overflow: visible; }
+.cert-kicker { margin: 2.5cqi 0 0; font-family: var(--font-title); font-weight: 800; font-size: clamp(1rem, 4.4cqi, 2.4rem); color: var(--navy); text-transform: uppercase; letter-spacing: .04em; }
+.cert-intro { margin: 1.5cqi 0 0; color: var(--muted); font-size: clamp(.75rem, 1.8cqi, 1rem); }
+.cert-name {
+  margin: .5cqi 0 0; padding: 0 4% .6cqi; font-family: var(--font-title); font-weight: 800; font-size: clamp(1.3rem, 5.4cqi, 3rem);
+  color: var(--purple); border-bottom: 2px solid var(--lilac);
+}
+.cert-text { margin: 1.8cqi 0 0; max-width: 78%; font-size: clamp(.7rem, 1.8cqi, 1.05rem); line-height: 1.55; color: #3A4066; }
+.cert-planets { display: flex; gap: 2.4cqi; margin-top: 2cqi; }
+.cert-planet { width: clamp(28px, 6.5cqi, 64px); height: clamp(28px, 6.5cqi, 64px); }
+.cert-planet svg { width: 100%; height: 100%; overflow: visible; }
+.cert-foot { display: flex; justify-content: space-between; align-items: flex-end; width: 100%; margin-top: auto; font-size: clamp(.6rem, 1.5cqi, .9rem); color: var(--muted); }
+.cert-sign { display: grid; gap: 4px; text-align: center; }
+.cert-sign span { display: block; width: clamp(110px, 26cqi, 260px); border-top: 1.5px solid var(--ink); }
+.cert-meta { text-align: right; }
+.post-text {
+  width: 100%; max-width: 760px; padding: 14px; border-radius: 14px; border: 2px solid #D5D9EA;
+  font: inherit; font-size: .95rem; line-height: 1.5; color: var(--ink); background: #fff; resize: vertical;
+}
+.post-text:focus { border-color: var(--purple-2); outline: none; }
+
+/* ---------- Painel do gestor (extras) ---------- */
+.g-flag { display: inline-block; margin-left: 4px; padding: 2px 8px; border-radius: 99px; background: #FFF1C7; color: #6E4D00; font-size: .72rem; font-weight: 700; }
+.btn-sm { min-height: 34px; padding: 6px 12px; font-size: .82rem; }
+.g-table td.g-wrap { white-space: normal; min-width: 220px; font-size: .85rem; }
+
+@media (max-width: 700px) {
+  .pill-streak { padding: 4px 10px; }
+  .home-star { right: -20px; width: 84px; height: 44px; }
+  .tnode, .tnode-link, .tnode-dot { width: 64px; height: 64px; }
+  .tnode-dot { font-size: 1.3rem; border-width: 4px; }
+  .tnode-card { width: calc(50vw - 30px); padding: 10px 12px; }
+  .tnode-card.side-r { left: calc(100% + 10px); }
+  .tnode-card.side-l { right: calc(100% + 10px); }
+  .tnode-card .step-title { font-size: .92rem; }
+  .tnode-card .step-foot { gap: 6px; font-size: .78rem; }
+  .road-base, .road-done { stroke-width: 26px; }
+  .cert { aspect-ratio: auto; }
+  .cert-in { padding: 24px 18px; min-height: 420px; }
+  .cert-text { max-width: 100%; }
+  .cert-foot { flex-direction: column; align-items: center; gap: 10px; margin-top: 18px; }
+  .cert-meta { text-align: center; }
+}
+
+/* ---------- Impressão: só o certificado, em A4 deitado ---------- */
+@media print {
+  @page { size: A4 landscape; margin: 0; }
+  body { background: #fff !important; }
+  body * { visibility: hidden !important; }
+  .stars, .topbar, .bottom-nav, .a11y-btn { display: none !important; }
+  #certificado, #certificado * { visibility: visible !important; }
+  #certificado {
+    position: fixed; left: 0; top: 0; width: 297mm; height: 210mm; max-width: none; margin: 0;
+    border-radius: 0; box-shadow: none; aspect-ratio: auto;
+  }
+}
+
 /* ---------- Login ---------- */
 body.is-locked .topbar, body.is-locked .bottom-nav { display: none; }
 .login {

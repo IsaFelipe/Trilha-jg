@@ -120,7 +120,9 @@
   var PERFIL = null;  // { nome, email, gestor }
 
   /* ---------- Progresso: na conta (Supabase) e uma cópia no navegador ---------- */
-  function defaultState() { return { avatar: 0, font: 0, done: {}, opened: {}, rewarded: {}, quiz: {} }; }
+  /* dias: dias em que entrou; quizDias: dias em que respondeu questões (ofensiva);
+     recompensas: estrelas cadentes já pegas, por planeta */
+  function defaultState() { return { avatar: 0, font: 0, done: {}, opened: {}, rewarded: {}, quiz: {}, dias: {}, quizDias: {}, recompensas: {} }; }
   function normalize(s) {
     var d = defaultState();
     if (s && typeof s === 'object') for (var k in d) if (s[k] != null) d[k] = s[k];
@@ -166,14 +168,50 @@
   /* Junta dois progressos: o que foi concluído em qualquer um deles continua concluído */
   function mergeStates(base, extra) {
     var out = normalize(base);
-    ['done', 'opened', 'rewarded'].forEach(function (k) {
+    ['done', 'opened', 'rewarded', 'dias', 'recompensas'].forEach(function (k) {
       var src = extra[k] || {};
       for (var id in src) if (!out[k][id] || src[id] < out[k][id]) out[k][id] = src[id];
     });
     // questões: vale a primeira tentativa (a mais antiga)
     var q = extra.quiz || {};
     for (var mid in q) if (!out.quiz[mid] || q[mid].em < out.quiz[mid].em) out.quiz[mid] = q[mid];
+    var qd = extra.quizDias || {};
+    for (var dia in qd) out.quizDias[dia] = Math.max(out.quizDias[dia] || 0, qd[dia]);
     return out;
+  }
+
+  /* ---------- Datas e ofensiva (só dias úteis contam) ---------- */
+  function diaISO(d) {
+    d = d || new Date();
+    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+  }
+  function diaUtilAnterior(d) {
+    var x = new Date(d.getTime());
+    do { x.setDate(x.getDate() - 1); } while (x.getDay() === 0 || x.getDay() === 6);
+    return x;
+  }
+  /* Dias úteis seguidos com questões respondidas. Se hoje ainda não respondeu, a sequência de ontem continua valendo. */
+  function ofensivaDe(st) {
+    var dias = st.quizDias || {}, d = new Date(), n = 0;
+    if (!dias[diaISO(d)]) d = diaUtilAnterior(d);
+    while (dias[diaISO(d)]) { n++; d = diaUtilAnterior(d); }
+    return n;
+  }
+  function marcaOfensiva() {
+    var hoje = diaISO(), primeira = !state.quizDias[hoje];
+    state.quizDias[hoje] = (state.quizDias[hoje] || 0) + 1;
+    save();
+    renderHeader();
+    if (primeira) setTimeout(function () { toast('🔥 Ofensiva: ' + ofensivaDe(state) + (ofensivaDe(state) === 1 ? ' dia' : ' dias')); }, 900);
+  }
+  /* +pontos por entrar, uma vez por dia */
+  function registrarEntrada() {
+    var hoje = diaISO();
+    if (state.dias[hoje]) return;
+    state.dias[hoje] = Date.now();
+    save();
+    renderHeader();
+    setTimeout(function () { toast('+' + DATA.config.pontos.entrada + ' ★ por entrar hoje'); }, 600);
   }
 
   /* ---------- Regras de pontos e selos ---------- */
@@ -187,30 +225,65 @@
     var c = DATA.config.pontos;
     var done = LEVELS.filter(function (l) { return st.done[l.id]; }).length;
     var opened = materialIds().filter(function (id) { return st.opened[id]; }).length;
-    var selo = null;
+    var selo = null, planetas = 0, bonus = 0;
     DATA.planetas.forEach(function (p) {
-      if (p.niveis.length && p.niveis.every(function (n) { return st.done[n.id]; })) selo = p;
+      if (planetCompleteFor(p, st)) { selo = p; planetas++; }
+      var rc = p.recompensa;
+      if (rc && rc.tipo === 'estrelas' && st.recompensas && st.recompensas[p.id]) bonus += +rc.valor || 0;
     });
     // questões: só contam materiais que ainda têm bloco de questões
-    var acertos = 0, respondidas = 0, blocos = 0;
+    var acertos = 0, respondidas = 0, blocos = 0, ptsQuiz = 0;
     quizIds().forEach(function (id) {
       var r = st.quiz && st.quiz[id];
-      if (r) { blocos++; acertos += r.acertos; respondidas += r.total; }
+      if (r) { blocos++; acertos += r.acertos; respondidas += r.total; ptsQuiz += quizPts(r); }
     });
+    var entradas = Object.keys(st.dias || {}).length;
     return {
-      done: done, total: LEVELS.length, opened: opened, matTotal: materialIds().length, selo: selo,
+      done: done, total: LEVELS.length, opened: opened, matTotal: materialIds().length, selo: selo, planetas: planetas,
       pct: LEVELS.length ? Math.round((done / LEVELS.length) * 100) : 0,
       acertos: acertos, respondidas: respondidas, blocos: blocos, blocosTotal: quizIds().length,
-      pts: opened * c.material + done * c.nivel + acertos * c.acerto
+      ofensiva: ofensivaDe(st), entradas: entradas,
+      pts: entradas * c.entrada + opened * c.material + done * c.nivel + ptsQuiz + bonus
     };
+  }
+  /* 10 por acerto; acertando todas, vale o prêmio de gabarito (100) */
+  function quizPts(r) {
+    var c = DATA.config.pontos;
+    return (r.total > 0 && r.acertos === r.total) ? c.gabarito : r.acertos * c.acerto;
   }
   function quizIds() {
     return materialIds().filter(function (id) { return QUIZ[id] && QUIZ[id].length; });
   }
   function points() { return statsOf(state).pts; }
   function planetDone(p) { return p.niveis.filter(function (n) { return state.done[n.id]; }).length; }
-  function planetComplete(p) { return p.niveis.length > 0 && planetDone(p) === p.niveis.length; }
+  /* Blocos de questões de um planeta (materiais com link e com questões) */
+  function planetQuizIds(p) {
+    var ids = [];
+    p.niveis.forEach(function (n) {
+      n.materiais.forEach(function (m) { if (QUIZ[m.id] && isReady(m.link) && ids.indexOf(m.id) === -1) ids.push(m.id); });
+    });
+    return ids;
+  }
+  /* Planeta finalizado = todos os dias concluídos + todos os blocos de questões respondidos */
+  function planetInfo(p, st) {
+    st = st || state;
+    var qids = planetQuizIds(p);
+    return {
+      dias: p.niveis.filter(function (n) { return st.done[n.id]; }).length, diasTotal: p.niveis.length,
+      quiz: qids.filter(function (id) { return st.quiz && st.quiz[id]; }).length, quizTotal: qids.length
+    };
+  }
+  function planetCompleteFor(p, st) {
+    var i = planetInfo(p, st);
+    return i.diasTotal > 0 && i.dias === i.diasTotal && i.quiz === i.quizTotal;
+  }
+  function planetComplete(p) { return planetCompleteFor(p, state); }
   function planetsCompleted() { return DATA.planetas.filter(planetComplete).length; }
+  /* O próximo planeta só abre quando o anterior é finalizado (gestores veem tudo) */
+  function planetUnlocked(p) {
+    if (p.index === 0 || (PERFIL && PERFIL.gestor)) return true;
+    return planetComplete(DATA.planetas[p.index - 1]);
+  }
   /* O selo atual é o do planeta concluído mais avançado na trilha (null = ainda nenhum). */
   function seloAtual() {
     var s = null;
@@ -229,7 +302,7 @@
   var STATUS = {
     done: { label: 'Concluído', icon: 'check' },
     open: { label: 'Disponível', icon: 'rocket' },
-    locked: { label: 'Bloqueado', icon: 'lock' }
+    locked: { label: 'A seguir', icon: 'arrowR' }
   };
 
   /* ---------- Desenhos (SVG) ---------- */
@@ -391,6 +464,13 @@
     pts.innerHTML = STAR + '<span>' + p.toLocaleString('pt-BR') + '</span>';
     pts.setAttribute('aria-label', p + ' estrelas');
     pts.setAttribute('role', 'img');
+    var of = ofensivaDe(state), acesa = !!state.quizDias[diaISO()];
+    var sk = document.getElementById('streakPill');
+    sk.className = 'pill pill-streak' + (acesa ? ' is-lit' : '');
+    sk.innerHTML = '<span aria-hidden="true">🔥</span><span>' + of + '</span>';
+    sk.setAttribute('role', 'img');
+    sk.setAttribute('aria-label', 'Ofensiva: ' + of + (of === 1 ? ' dia útil' : ' dias úteis') + ' seguidos respondendo questões' + (acesa ? '' : '. Responda questões hoje para manter'));
+    sk.title = sk.getAttribute('aria-label');
     document.getElementById('gestorLink').hidden = !(PERFIL && PERFIL.gestor);
     var sair = document.getElementById('logoutBtn');
     sair.hidden = !USER;
@@ -438,14 +518,13 @@
     var qs = QUIZ[m.id];
     if (!qs || !qs.length || !isReady(m.link)) return '';
     var r = state.quiz[m.id];
-    var pts = qs.length * DATA.config.pontos.acerto;
     if (!r) {
       return '<div class="quiz-box">' + ic('target') +
-        '<span><strong>' + qs.length + ' questões</strong> sobre este material · vale até ' + pts + ' ★</span>' +
+        '<span><strong>' + qs.length + ' questões</strong> sobre este material · acertando todas, ' + DATA.config.pontos.gabarito + ' ★</span>' +
         '<button type="button" class="btn btn-quiz" data-quiz="' + esc(m.id) + '">Responder</button></div>';
     }
     return '<div class="quiz-box is-done">' + ic('check') +
-      '<span><strong>' + r.acertos + ' de ' + r.total + '</strong> na primeira tentativa · +' + (r.acertos * DATA.config.pontos.acerto) + ' ★</span>' +
+      '<span><strong>' + r.acertos + ' de ' + r.total + '</strong> na primeira tentativa · +' + quizPts(r) + ' ★</span>' +
       '<button type="button" class="btn btn-quiz-ghost" data-quiz="' + esc(m.id) + '">Refazer</button></div>';
   }
 
@@ -453,25 +532,36 @@
   function renderHome(dir) {
     var ps = DATA.planetas;
     if (homeIdx == null) {
+      // abre no planeta em que a pessoa está: o primeiro liberado e ainda não finalizado
       var i = -1;
-      ps.some(function (p, k) { if (planetDone(p) < p.niveis.length) { i = k; return true; } return false; });
+      ps.some(function (p, k) { if (planetUnlocked(p) && !planetComplete(p)) { i = k; return true; } return false; });
       homeIdx = i < 0 ? 0 : i;
     }
-    var p = ps[homeIdx];
+    var p = ps[homeIdx], livre = planetUnlocked(p), info = planetInfo(p), fim = planetComplete(p);
     var dots = ps.map(function (q, k) {
-      return '<button type="button" data-action="goto" data-i="' + k + '" aria-label="Planeta ' + (k + 1) + ': ' + esc(q.nome) + '"' + (k === homeIdx ? ' aria-current="true"' : '') + '></button>';
+      return '<button type="button" data-action="goto" data-i="' + k + '" aria-label="Planeta ' + (k + 1) + ': ' + esc(q.nome) + (planetUnlocked(q) ? '' : ' (bloqueado)') + '"' + (k === homeIdx ? ' aria-current="true"' : '') + '></button>';
     }).join('');
+    var prevP = ps[p.index - 1];
+    var estrela = (fim && !state.recompensas[p.id])
+      ? '<button type="button" class="shooting-star home-star" data-action="claim" data-id="' + esc(p.id) + '" aria-label="Pegar a estrela cadente do planeta ' + esc(p.nome) + '">' + SHOOTING_STAR + '</button>'
+      : '';
+    var acao = livre
+      ? '<a class="btn-explore" href="#/planeta/' + esc(p.id) + '">EXPLORAR</a>'
+      : '<span class="btn-explore is-locked" aria-disabled="true">' + ic('lock') + 'BLOQUEADO</span>' +
+        '<p class="lock-hint">Finalize o planeta <strong>' + esc(prevP.nome) + '</strong> (dias e questões) para liberar.</p>';
     return '<section class="home" aria-label="Planetas da trilha">' +
       '<h1 class="sr-only">' + esc(DATA.config.titulo) + '</h1>' +
       '<div class="carousel">' +
       '<button type="button" class="arrow arrow-prev" data-action="prev" aria-label="Planeta anterior"' + (homeIdx === 0 ? ' disabled' : '') + '><svg viewBox="0 0 24 24" aria-hidden="true">' + ICONS.arrowL + '</svg></button>' +
       '<div class="planet-stage' + (dir ? ' slide-' + dir : '') + '">' +
-      '<div class="planet-art float" role="img" aria-label="Ilustração do planeta ' + esc(p.nome) + '">' + planetSVG(p, 'home') + '</div>' +
+      '<div class="planet-art float' + (livre ? '' : ' is-locked') + '" role="img" aria-label="Ilustração do planeta ' + esc(p.nome) + (livre ? '' : ', bloqueado') + '">' +
+      planetSVG(p, 'home') + (livre ? '' : '<span class="planet-lock">' + ic('lock') + '</span>') + estrela + '</div>' +
       '<p class="kicker">Planeta ' + (homeIdx + 1) + ' · ' + esc(p.periodo) + '</p>' +
       '<h2 class="planet-name">' + esc(p.nome) + '</h2>' +
       '<p class="planet-desc">' + esc(p.descricao) + '</p>' +
-      '<span class="level-pill">' + ic('rocket') + planetDone(p) + '/' + p.niveis.length + ' NÍVEIS</span>' +
-      '<a class="btn-explore" href="#/planeta/' + esc(p.id) + '">EXPLORAR</a>' +
+      '<span class="level-pill">' + (fim ? ic('check') + 'FINALIZADO' : ic('rocket') + info.dias + '/' + info.diasTotal + ' DIAS' +
+        (info.quizTotal ? ' · ' + info.quiz + '/' + info.quizTotal + ' QUESTÕES' : '')) + '</span>' +
+      acao +
       '<p class="counter" aria-live="polite">' + (homeIdx + 1) + ' DE ' + ps.length + ' PLANETAS</p>' +
       '<div class="dots">' + dots + '</div>' +
       '</div>' +
@@ -487,39 +577,97 @@
     main.innerHTML = renderHome(dir);
   }
 
-  /* ---------- Tela: Planeta ---------- */
+  /* Tela de planeta ainda bloqueado (acesso direto pelo endereço) */
+  function lockedPlanet(p) {
+    var prev = DATA.planetas[p.index - 1], info = planetInfo(prev);
+    return '<section class="wrap page locked-page">' +
+      '<a class="back" href="#/inicio">' + ic('arrowL') + 'Voltar aos planetas</a>' +
+      '<div class="locked-box">' +
+      '<div class="planet-mini is-locked">' + planetSVG(p, 'lock') + '<span class="planet-lock">' + ic('lock') + '</span></div>' +
+      '<h1>' + esc(p.nome) + ' está bloqueado</h1>' +
+      '<p class="lead">Para liberar, finalize o planeta <strong>' + esc(prev.nome) + '</strong>: ' +
+      info.dias + ' de ' + info.diasTotal + ' dias concluídos' + (info.quizTotal ? ' e ' + info.quiz + ' de ' + info.quizTotal + ' blocos de questões respondidos' : '') + '.</p>' +
+      '<a class="btn btn-primary" href="#/planeta/' + esc(prev.id) + '">Ir para ' + esc(prev.nome) + ic('arrowR') + '</a>' +
+      '</div></section>';
+  }
+
+  /* ---------- Tela: Planeta (caminho com os dias) ---------- */
+  var TRAIL_ROW = 150, TRAIL_TOP = 96, TRAIL_END = 190;
+  function dayQuiz(n) {
+    var ids = n.materiais.filter(function (m) { return QUIZ[m.id] && isReady(m.link); }).map(function (m) { return m.id; });
+    return { feito: ids.filter(function (id) { return state.quiz[id]; }).length, total: ids.length };
+  }
   function renderPlanet(id) {
     var p = DATA.planetas.filter(function (x) { return x.id === id; })[0];
     if (!p) return notFound();
     homeIdx = p.index;
-    var done = planetDone(p), total = p.niveis.length;
+    if (!planetUnlocked(p)) return lockedPlanet(p);
+    var info = planetInfo(p), fim = planetComplete(p);
     var prevP = DATA.planetas[p.index - 1], nextP = DATA.planetas[p.index + 1];
-    var steps = p.niveis.map(function (n) {
-      var st = levelStatus(n), S = STATUS[st];
-      var nMat = n.materiais.length;
-      return '<li class="step is-' + st + '"><a class="step-link" href="#/nivel/' + esc(n.id) + '">' +
-        '<span class="node" aria-hidden="true">' + (st === 'open' ? (n.index + 1) : ic(S.icon)) + '</span>' +
-        '<span class="step-card">' +
-        '<span class="step-day">' + esc(n.dia) + '</span>' +
-        '<span class="step-title">' + esc(n.tema) + '</span>' +
+    var n = p.niveis.length;
+    var H = TRAIL_TOP + n * TRAIL_ROW + TRAIL_END;
+    // posições em zigue-zague: x em % da largura, y em px
+    var pts = p.niveis.map(function (lv, i) { return { x: i % 2 ? 72 : 28, y: TRAIL_TOP + i * TRAIL_ROW + 40 }; });
+    var ini = { x: 50, y: 30 }, end = { x: 50, y: H - 110 };
+    function seg(a, b) { var m = (b.y - a.y) / 2; return ' C' + a.x + ' ' + (a.y + m) + ' ' + b.x + ' ' + (b.y - m) + ' ' + b.x + ' ' + b.y; }
+    var road = 'M' + ini.x + ' ' + ini.y, feito = road, k = 0;
+    var chain = [ini].concat(pts).concat([end]);
+    for (var i = 1; i < chain.length; i++) road += seg(chain[i - 1], chain[i]);
+    // trecho já percorrido: do início até o último dia concluído em sequência
+    while (k < n && state.done[p.niveis[k].id]) k++;
+    for (var j = 1; j <= k + (k === n && fim ? 1 : 0); j++) feito += seg(chain[j - 1], chain[j]);
+    var atual = p.niveis.filter(function (lv) { return !state.done[lv.id]; })[0];
+    var nodes = p.niveis.map(function (lv, i) {
+      var st = levelStatus(lv), S = STATUS[st], dq = dayQuiz(lv), lado = pts[i].x < 50 ? 'r' : 'l';
+      var nMat = lv.materiais.length;
+      return '<li class="tnode is-' + st + (lv === atual ? ' is-current' : '') + '" style="left:' + pts[i].x + '%;top:' + (pts[i].y - 40) + 'px">' +
+        '<a class="tnode-link" href="#/nivel/' + esc(lv.id) + '">' +
+        '<span class="tnode-dot" aria-hidden="true">' + (st === 'done' ? ic('check') : '<b>' + (i + 1) + '</b>') + '</span>' +
+        (lv === atual ? '<span class="tnode-me" aria-hidden="true">' + avatarSVG(state.avatar) + '</span>' : '') +
+        '<span class="tnode-card side-' + lado + '">' +
+        '<span class="step-day">' + esc(lv.dia) + '</span>' +
+        '<span class="step-title">' + esc(lv.tema) + '</span>' +
         '<span class="step-foot"><span class="chip chip-' + st + '">' + ic(S.icon) + S.label + '</span>' +
-        '<span>' + (nMat ? nMat + (nMat === 1 ? ' material' : ' materiais') : 'Atividade com a banca') + '</span></span>' +
-        '</span></a></li>';
+        (lv.avaliacao ? '<span>Avaliação final</span>' : (nMat ? '<span>' + nMat + (nMat === 1 ? ' material' : ' materiais') + '</span>' : '<span>Atividade com a banca</span>')) +
+        (dq.total ? '<span class="tq' + (dq.feito === dq.total ? ' ok' : '') + '">' + dq.feito + '/' + dq.total + ' questões</span>' : '') +
+        '</span></span></a></li>';
     }).join('');
+    // fim do caminho: recompensa do planeta
+    var rc = p.recompensa || { titulo: 'Estrela cadente' };
+    var meta;
+    if (fim && !state.recompensas[p.id]) {
+      meta = '<button type="button" class="shooting-star trail-star" data-action="claim" data-id="' + esc(p.id) + '" aria-label="Pegar a estrela cadente">' + SHOOTING_STAR + '</button>' +
+        '<p class="trail-end-text"><strong>Planeta finalizado!</strong><br>Clique na estrela cadente para pegar a sua recompensa.</p>';
+    } else if (fim) {
+      meta = '<button type="button" class="trail-prize is-claimed" data-action="claim" data-id="' + esc(p.id) + '">' +
+        '<span class="trail-prize-icon">' + rewardIcon(rc) + '</span><span><strong>' + esc(rc.titulo) + '</strong>' +
+        (rewardStatus(p) ? '<small>' + esc(rewardStatus(p)) + '</small>' : '<small>Recompensa recebida</small>') + '</span></button>';
+    } else {
+      meta = '<div class="trail-prize is-waiting"><span class="trail-prize-icon">' + ic('lock') + '</span><span><strong>Estrela cadente</strong>' +
+        '<small>Aparece quando você concluir os ' + info.diasTotal + ' dias' + (info.quizTotal ? ' e os ' + info.quizTotal + ' blocos de questões' : '') + '</small></span></div>';
+    }
     return '<section class="wrap page">' +
       '<a class="back" href="#/inicio">' + ic('arrowL') + 'Voltar aos planetas</a>' +
       '<header class="planet-head">' +
       '<div class="planet-mini">' + planetSVG(p, 'head') + '</div>' +
       '<div><p class="kicker">Planeta ' + (p.index + 1) + ' de ' + DATA.planetas.length + ' · ' + esc(p.periodo) + '</p>' +
       '<h1>' + esc(p.nome) + '</h1><p class="lead">' + esc(p.descricao) + '</p>' +
-      progressBar(done, total, 'Níveis concluídos em ' + p.nome) +
-      '<p class="small">' + done + '/' + total + ' níveis concluídos</p></div>' +
+      progressBar(info.dias + info.quiz, info.diasTotal + info.quizTotal, 'Progresso no planeta ' + p.nome) +
+      '<p class="small">' + info.dias + '/' + info.diasTotal + ' dias concluídos' +
+      (info.quizTotal ? ' · ' + info.quiz + '/' + info.quizTotal + ' blocos de questões' : '') + '</p></div>' +
       '</header>' +
-      '<p class="hint">A ordem é sugerida. Os níveis marcados como bloqueados também podem ser abertos quando você quiser.</p>' +
-      '<h2 class="sr-only">Níveis</h2><ol class="path">' + steps + '</ol>' +
+      '<p class="hint">Siga o caminho dia a dia. Para finalizar o planeta e liberar o próximo, conclua todos os dias e responda todas as questões dos materiais.</p>' +
+      '<h2 class="sr-only">Caminho do planeta</h2>' +
+      '<div class="trail" style="height:' + H + 'px">' +
+      '<svg class="trail-road" viewBox="0 0 100 ' + H + '" preserveAspectRatio="none" aria-hidden="true" focusable="false">' +
+      '<path class="road-base" d="' + road + '"/><path class="road-done" d="' + feito + '"/><path class="road-dash" d="' + road + '"/></svg>' +
+      '<div class="trail-start" style="top:' + (ini.y - 22) + 'px">' + ic('rocket') + 'Partida</div>' +
+      '<ol class="trail-nodes">' + nodes + '</ol>' +
+      '<div class="trail-end" style="top:' + (end.y - 30) + 'px">' + meta + '</div>' +
+      '</div>' +
       '<nav class="pager" aria-label="Outros planetas">' +
       (prevP ? '<a class="back" href="#/planeta/' + esc(prevP.id) + '">' + ic('arrowL') + esc(prevP.nome) + '</a>' : '<span></span>') +
-      (nextP ? '<a class="back" href="#/planeta/' + esc(nextP.id) + '">' + esc(nextP.nome) + ic('arrowR') + '</a>' : '') +
+      (nextP ? '<a class="back" href="#/planeta/' + esc(nextP.id) + '">' + esc(nextP.nome) + (planetUnlocked(nextP) ? '' : ' ' + ic('lock')) + ic('arrowR') + '</a>' : '') +
       '</nav></section>';
   }
   function progressBar(v, max, label, light) {
@@ -533,12 +681,17 @@
     if (!n) return notFound();
     var p = n.planeta;
     homeIdx = p.index;
+    if (!planetUnlocked(p)) return lockedPlanet(p);
     var st = levelStatus(n), S = STATUS[st];
     var isDone = st === 'done';
     var prev = LEVELS[n.gIndex - 1], next = LEVELS[n.gIndex + 1];
-    var mats = n.materiais.length
-      ? '<div class="mgrid">' + n.materiais.map(function (m) { return materialCard(m); }).join('') + '</div>'
-      : '<div class="empty">Este dia não tem materiais de leitura: é uma atividade de aferição acompanhada pela banca. Prepare-se revendo os planetas anteriores e a Biblioteca.</div>';
+    var mats = n.avaliacao
+      ? examPanel()
+      : (n.materiais.length
+        ? '<div class="mgrid">' + n.materiais.map(function (m) { return materialCard(m); }).join('') + '</div>'
+        : '<div class="empty">Este dia não tem materiais de leitura: é uma atividade de aferição acompanhada pela banca. Prepare-se revendo os planetas anteriores e a Biblioteca.</div>');
+    // o dia da avaliação só pode ser concluído depois de fazer a avaliação
+    var travado = n.avaliacao && !isDone && !EXAM.tentativas.length;
     return '<section class="wrap page">' +
       '<a class="back" href="#/planeta/' + esc(p.id) + '">' + ic('arrowL') + esc(p.nome) + '</a>' +
       '<header class="level-head">' +
@@ -550,11 +703,14 @@
       '<div class="info"><h2>' + ic('target') + 'Atividade do dia</h2><p>' + esc(n.atividade) + '</p></div>' +
       '<div class="info"><h2>' + ic('inbox') + 'Entregável</h2><p>' + esc(n.entregavel) + '</p></div>' +
       '</div>' +
-      '<h2 class="section-title">Materiais</h2>' + mats +
+      '<h2 class="section-title">' + (n.avaliacao ? 'Avaliação final' : 'Materiais') + '</h2>' + mats +
       '<div class="done-bar">' +
-      '<button type="button" class="btn-done' + (isDone ? ' is-done' : '') + '" data-action="toggle-done" data-id="' + esc(n.id) + '" aria-pressed="' + isDone + '">' +
-      (isDone ? ic('check') + 'Nível concluído' : 'Marcar como concluído') + '</button>' +
-      '<p class="small">' + (isDone ? 'Clique de novo se quiser desmarcar.' : 'Vale +' + DATA.config.pontos.nivel + ' estrelas.') + '</p>' +
+      (travado
+        ? '<button type="button" class="btn-done" disabled aria-disabled="true">' + ic('lock') + 'Marcar como concluído</button>' +
+          '<p class="small">Faça a avaliação para concluir este dia.</p>'
+        : '<button type="button" class="btn-done' + (isDone ? ' is-done' : '') + '" data-action="toggle-done" data-id="' + esc(n.id) + '" aria-pressed="' + isDone + '">' +
+          (isDone ? ic('check') + 'Nível concluído' : 'Marcar como concluído') + '</button>' +
+          '<p class="small">' + (isDone ? 'Clique de novo se quiser desmarcar.' : 'Vale +' + DATA.config.pontos.nivel + ' estrelas.') + '</p>') +
       '</div>' +
       '<nav class="pager" aria-label="Outros níveis">' +
       (prev ? '<a class="back" href="#/nivel/' + esc(prev.id) + '">' + ic('arrowL') + esc(prev.dia) + '</a>' : '<span></span>') +
@@ -605,9 +761,23 @@
       })() : '') +
       '<div class="stat"><b>' + p.toLocaleString('pt-BR') + '</b><span>estrelas</span></div>' +
       '<div class="stat"><b>' + esc(seloNome(seloAtual())) + '</b><span>selo atual</span></div>' +
+      '<div class="stat"><b>🔥 ' + ofensivaDe(state) + '</b><span>ofensiva (dias úteis seguidos com questões)</span></div>' +
       '</div>' +
       '</div>' +
+      (certificadoLiberado()
+        ? '<a class="cert-banner" href="#/certificado">' + ic('check') + '<span><strong>Seu certificado está pronto!</strong> Baixe em PDF e compartilhe no LinkedIn.</span>' + ic('arrowR') + '</a>'
+        : '') +
       '<h2 class="section-title">Seus selos</h2><ul class="selos">' + selos + '</ul>' +
+      (function () {
+        var pegas = DATA.planetas.filter(function (pl) { return state.recompensas[pl.id]; });
+        if (!pegas.length) return '';
+        return '<h2 class="section-title">Suas recompensas</h2><div class="planet-rows">' + pegas.map(function (pl) {
+          var rc = pl.recompensa || { titulo: 'Estrela cadente' };
+          return '<button type="button" class="trail-prize is-claimed reward-row" data-action="claim" data-id="' + esc(pl.id) + '">' +
+            '<span class="trail-prize-icon">' + rewardIcon(rc) + '</span><span><strong>' + esc(rc.titulo) + '</strong>' +
+            '<small>' + esc(pl.nome) + (rewardStatus(pl) ? ' · ' + esc(rewardStatus(pl)) : '') + '</small></span></button>';
+        }).join('') + '</div>';
+      })() +
       '<h2 class="section-title">Níveis por planeta</h2><div class="planet-rows">' + rows + '</div>' +
       '<div class="reset-box"><h2 class="section-title" style="margin-top:0">Recomeçar</h2>' +
       '<p class="small">Apaga os níveis concluídos, os materiais abertos e as estrelas deste navegador.</p>' +
@@ -677,14 +847,18 @@
       '<li>Leia ou assista aos <strong>materiais</strong> (eles abrem no Google Drive).</li>' +
       '<li>Faça a <strong>atividade do dia</strong>.</li>' +
       '<li>Entregue o <strong>entregável</strong> para a sua liderança e clique em <strong>Marcar como concluído</strong>.</li></ul>' +
-      '<p>A ordem é sugerida, mas você pode abrir qualquer nível a qualquer momento.</p></div>' +
-      '<div class="icard"><h2><span class="badge-num">3</span>Estrelas e selos</h2><ul>' +
+      '<p>Dentro do planeta, siga o caminho dia a dia. <strong>O próximo planeta só abre</strong> quando você conclui todos os dias e responde todas as questões do planeta atual.</p></div>' +
+      '<div class="icard"><h2><span class="badge-num">3</span>Estrelas e ofensiva</h2><ul>' +
+      '<li><strong>+' + c.pontos.entrada + ' estrelas</strong> por entrar na plataforma (uma vez por dia)</li>' +
       '<li><strong>+' + c.pontos.material + ' estrelas</strong> por material aberto</li>' +
       '<li><strong>+' + c.pontos.nivel + ' estrelas</strong> por nível concluído</li>' +
-      (Object.keys(QUIZ).length ? '<li><strong>+' + c.pontos.acerto + ' estrelas</strong> por acerto nas questões de cada material (só na primeira tentativa)</li>' : '') +
+      (Object.keys(QUIZ).length ? '<li><strong>+' + c.pontos.acerto + ' estrelas</strong> por acerto nas questões de cada material, ou <strong>' + c.pontos.gabarito + '</strong> se acertar todas (só na primeira tentativa)</li>' : '') +
       '</ul>' +
+      '<p><strong>🔥 Ofensiva:</strong> quantos dias úteis seguidos você respondeu questões. Fim de semana não quebra a sequência.</p></div>' +
+      '<div class="icard"><h2><span class="badge-num">4</span>Selos, estrelas cadentes e certificado</h2>' +
+      '<p>Ao finalizar cada planeta, você ganha o selo dele e aparece uma <strong>estrela cadente</strong>: clique nela para pegar a sua recompensa. Os vales são entregues pela liderança.</p>' +
       '<p>Selos:</p><ul>' + selos + '</ul>' +
-      '<p>Ao concluir todos os níveis de um planeta, você recebe uma recompensa e conquista o selo daquele planeta.</p></div>' +
+      '<p>No fim, com todos os planetas finalizados e pelo menos ' + examMinimo() + '% na <strong>avaliação final</strong>, você recebe o <strong>certificado</strong> e uma sugestão de post para o LinkedIn.</p></div>' +
       (LOGIN_ON
         ? '<div class="icard warn"><h2><span class="badge-num">!</span>Onde fica o progresso</h2>' +
           '<p>O seu progresso fica salvo <strong>na sua conta</strong>. Entre com o mesmo e-mail @jovensgenios.com em qualquer computador ou celular e continue de onde parou.</p>' +
@@ -700,8 +874,8 @@
   }
 
   /* ---------- Roteamento ---------- */
-  var NAV_OF = { inicio: 'inicio', planeta: 'inicio', nivel: 'inicio', trilha: 'trilha', biblioteca: 'biblioteca', 'como-funciona': 'como-funciona', gestor: 'gestor' };
-  var TITLES = { trilha: 'Minha trilha', biblioteca: 'Biblioteca', 'como-funciona': 'Como funciona', gestor: 'Painel do gestor' };
+  var NAV_OF = { inicio: 'inicio', planeta: 'inicio', nivel: 'inicio', trilha: 'trilha', biblioteca: 'biblioteca', 'como-funciona': 'como-funciona', gestor: 'gestor', certificado: 'trilha' };
+  var TITLES = { trilha: 'Minha trilha', biblioteca: 'Biblioteca', 'como-funciona': 'Como funciona', gestor: 'Painel do gestor', certificado: 'Certificado' };
 
   function route(keepPosition) {
     if (LOGIN_ON && !USER) return; // sem login, a tela de entrada fica no lugar
@@ -715,6 +889,7 @@
     else if (page === 'trilha') html = renderProgress();
     else if (page === 'biblioteca') html = renderLibrary();
     else if (page === 'como-funciona') html = renderHelp();
+    else if (page === 'certificado') html = renderCertificado();
     else html = renderHome();
     title = title || TITLES[page] || '';
 
@@ -767,6 +942,221 @@
     });
   }
 
+  /* ---------- Avaliação final (o gabarito fica no banco; a correção é feita lá) ---------- */
+  var AVAL = null;                 // perguntas (data/avaliacao.json), sem respostas
+  var EXAM = { tentativas: [] };   // tentativas da pessoa logada, mais recente primeiro
+  var EX = null;                   // prova em andamento: { i, resp: [] }
+  function examMinimo() { return (AVAL && AVAL.minimo) || 70; }
+  function pctDe(t) { return t && t.total ? Math.round(t.acertos * 100 / t.total) : 0; }
+  function passou(t) { return !!t && t.acertos * 100 >= examMinimo() * t.total; }
+  function examMelhor(lista) {
+    var b = null;
+    (lista || EXAM.tentativas).forEach(function (t) { if (!b || t.acertos / t.total > b.acertos / b.total) b = t; });
+    return b;
+  }
+  function examAprovado(lista) { return passou(examMelhor(lista)); }
+  /* Quando a próxima tentativa fica liberada (null = já pode, ou já passou) */
+  function examProxima() {
+    if (examAprovado() || !EXAM.tentativas.length) return null;
+    var t = new Date(EXAM.tentativas[0].criado_em).getTime() + ((AVAL && AVAL.intervaloHoras) || 24) * 3600e3;
+    return t > Date.now() ? t : null;
+  }
+  function certificadoLiberado() { return DATA.planetas.every(planetComplete) && examAprovado(); }
+
+  function reforcoHTML(erradas) {
+    var ids = [];
+    (erradas || []).forEach(function (n) {
+      var q = AVAL.questoes[n - 1];
+      if (q && q.referencia && ids.indexOf(q.referencia) === -1) ids.push(q.referencia);
+    });
+    var itens = ids.map(function (id) {
+      var m = MATERIALS.filter(function (x) { return x.id === id; })[0];
+      return m ? '<li><a href="#/nivel/' + esc(m.nivel ? m.nivel.id : '') + '" data-action="close-modal">' + esc(m.titulo) + '</a></li>' : '';
+    }).join('');
+    return itens ? '<div class="reforco"><strong>Materiais para revisar:</strong><ul>' + itens + '</ul></div>' : '';
+  }
+  function examPanel() {
+    if (!AVAL || !AVAL.questoes || !AVAL.questoes.length) return '<div class="empty">A avaliação ainda não está disponível.</div>';
+    if (!sb || !USER) return '<div class="empty">A avaliação final precisa de login.</div>';
+    var total = AVAL.questoes.length, ult = EXAM.tentativas[0], melhor = examMelhor(), prox = examProxima();
+    var corpo;
+    if (EXAM.erro) {
+      corpo = '<div class="exam-status wait">' + ic('lock') + '<div><strong>A avaliação ainda não foi ativada no banco.</strong><span>Avise a liderança.</span></div></div>';
+    } else if (examAprovado()) {
+      corpo = '<div class="exam-status ok">' + ic('check') + '<div><strong>Avaliação concluída com ' + pctDe(melhor) + '%</strong><span>' +
+        (certificadoLiberado() ? 'Seu certificado está liberado!' : 'Finalize todos os planetas para liberar o certificado.') + '</span></div></div>' +
+        (certificadoLiberado() ? '<a class="btn-done" href="#/certificado">Ver meu certificado</a>' : '');
+    } else if (prox) {
+      corpo = '<div class="exam-status wait">' + ic('lock') + '<div><strong>Você fez ' + pctDe(ult) + '% (mínimo ' + examMinimo() + '%)</strong>' +
+        '<span>Nova tentativa a partir de ' + dataHora(new Date(prox).toISOString()) + '. Aproveite para revisar:</span></div></div>' + reforcoHTML(ult.erradas);
+    } else {
+      corpo = (ult ? '<div class="exam-status wait">' + ic('target') + '<div><strong>Última tentativa: ' + pctDe(ult) + '%</strong><span>Você já pode tentar de novo.</span></div></div>' + reforcoHTML(ult.erradas) : '') +
+        '<button type="button" class="btn-done" data-action="exam-start">' + (ult ? 'Fazer nova tentativa' : 'Começar a avaliação') + '</button>';
+    }
+    var hist = EXAM.tentativas.map(function (t) {
+      return '<li>' + dataHora(t.criado_em) + ' · <strong>' + t.acertos + '/' + t.total + '</strong> (' + pctDe(t) + '%)' + (passou(t) ? ' ✓' : '') + '</li>';
+    }).join('');
+    return '<div class="exam-card">' +
+      '<p>' + esc(AVAL.instrucoes || '') + '</p>' +
+      '<ul class="exam-rules"><li>' + ic('target') + total + ' questões</li><li>' + ic('check') + 'Mínimo de ' + examMinimo() + '% para o certificado</li>' +
+      '<li>' + ic('lock') + 'Não atingiu? Nova tentativa após ' + ((AVAL.intervaloHoras) || 24) + 'h (vale a melhor nota)</li></ul>' +
+      corpo +
+      (hist ? '<details class="exam-hist"><summary>Suas tentativas</summary><ol>' + hist + '</ol></details>' : '') +
+      '</div>';
+  }
+
+  function startExam() {
+    if (!AVAL || examAprovado() || examProxima()) return;
+    EX = { i: 0, resp: [] };
+    renderExamStep();
+  }
+  function renderExamStep() {
+    var qs = AVAL.questoes, q = qs[EX.i], total = qs.length;
+    var feitas = EX.resp.filter(Boolean).length;
+    var opts = q.opcoes.map(function (o, k) {
+      var on = EX.resp[EX.i] === k + 1;
+      return '<button type="button" class="qz-opt' + (on ? ' is-picked' : '') + '" data-ex="' + (k + 1) + '" aria-pressed="' + on + '"><b aria-hidden="true">' + 'ABCDEF'.charAt(k) + '</b><span>' + esc(o) + '</span></button>';
+    }).join('');
+    var ultima = EX.i === total - 1;
+    openModal('<div class="qz">' +
+      '<p class="kicker">Avaliação final · ' + esc(q.bloco || '') + '</p>' +
+      '<div class="qz-top"><span>Questão ' + (EX.i + 1) + ' de ' + total + '</span><span>' + feitas + ' respondidas</span></div>' +
+      progressBar(feitas, total, 'Questões respondidas', true) +
+      (EX.i === 0 ? '<p class="qz-note">Escolha uma alternativa em cada questão. Você pode voltar e mudar até enviar. Se fechar esta janela antes de enviar, as respostas não são salvas.</p>' : '') +
+      '<h2 id="modalTitle" class="qz-q">' + esc(q.pergunta) + '</h2>' +
+      '<div class="qz-opts" role="group" aria-label="Alternativas">' + opts + '</div>' +
+      '<div class="modal-actions">' +
+      (EX.i > 0 ? '<button type="button" class="btn btn-ghost" data-action="exam-prev">' + ic('arrowL') + 'Anterior</button>' : '') +
+      (ultima
+        ? '<button type="button" class="btn btn-primary" data-action="exam-review">Revisar e enviar</button>'
+        : '<button type="button" class="btn btn-primary" data-action="exam-next">Próxima' + ic('arrowR') + '</button>') +
+      '</div></div>', 'modal-quiz modal-exam');
+  }
+  function pickExam(btn) {
+    EX.resp[EX.i] = +btn.getAttribute('data-ex');
+    Array.prototype.forEach.call(document.querySelectorAll('[data-ex]'), function (b) {
+      var on = b === btn;
+      b.classList.toggle('is-picked', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    var bar = document.querySelector('.modal-exam .progress');
+    var feitas = EX.resp.filter(Boolean).length;
+    if (bar) { bar.setAttribute('aria-valuenow', feitas); bar.firstChild.style.width = Math.round(feitas * 100 / AVAL.questoes.length) + '%'; }
+    var cont = document.querySelector('.modal-exam .qz-top span:last-child');
+    if (cont) cont.textContent = feitas + ' respondidas';
+  }
+  function examGo(d) {
+    EX.i = Math.max(0, Math.min(AVAL.questoes.length - 1, EX.i + d));
+    renderExamStep();
+  }
+  function examReview() {
+    var qs = AVAL.questoes, faltam = 0;
+    var grade = qs.map(function (q, i) {
+      var r = EX.resp[i];
+      if (!r) faltam++;
+      return '<button type="button" class="exam-cell' + (r ? ' ok' : '') + '" data-action="exam-goto" data-i="' + i + '" aria-label="Questão ' + (i + 1) + (r ? ': alternativa ' + 'ABCDEF'.charAt(r - 1) : ': sem resposta') + '">' +
+        (i + 1) + '<small>' + (r ? 'ABCDEF'.charAt(r - 1) : '—') + '</small></button>';
+    }).join('');
+    openModal('<div class="qz">' +
+      '<p class="kicker">Avaliação final</p><h2 id="modalTitle">Revise antes de enviar</h2>' +
+      '<p>' + (faltam ? 'Faltam <strong>' + faltam + '</strong> ' + (faltam === 1 ? 'questão' : 'questões') + ' sem resposta (contam como erro). Clique no número para voltar a ela.' : 'Todas as questões foram respondidas. Clique em um número se quiser rever.') + '</p>' +
+      '<div class="exam-grid">' + grade + '</div>' +
+      '<p class="qz-note">Depois de enviar, não dá para mudar as respostas.</p>' +
+      '<p id="examMsg" class="login-msg" role="alert"></p>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-action="exam-goto" data-i="' + (qs.length - 1) + '">' + ic('arrowL') + 'Voltar</button>' +
+      '<button type="button" class="btn btn-primary" data-action="exam-send">Enviar avaliação</button></div></div>', 'modal-quiz modal-exam');
+  }
+  function sendExam() {
+    if (!EX) return;
+    var respostas = AVAL.questoes.map(function (_, i) { return EX.resp[i] || 0; });
+    var btn = document.querySelector('[data-action="exam-send"]'), out = document.getElementById('examMsg');
+    btn.disabled = true;
+    btn.textContent = 'Corrigindo…';
+    sb.rpc('corrigir_avaliacao', { respostas: respostas }).then(function (r) {
+      if (r.error) {
+        btn.disabled = false;
+        btn.textContent = 'Enviar avaliação';
+        out.textContent = r.error.message || 'Não foi possível enviar agora. Tente de novo.';
+        return;
+      }
+      var res = r.data;
+      EX = null;
+      EXAM.tentativas.unshift({ acertos: res.acertos, total: res.total, erradas: res.erradas || [], criado_em: new Date().toISOString() });
+      marcaOfensiva();
+      var y = window.scrollY;
+      route(true);
+      window.scrollTo(0, y);
+      var t = EXAM.tentativas[0], ok = passou(t);
+      openModal('<div class="qz qz-end">' +
+        '<p class="kicker">Avaliação final</p><h2 id="modalTitle">' + (ok ? 'Parabéns, você passou!' : 'Ainda não foi desta vez') + '</h2>' +
+        '<p class="qz-score"><b>' + t.acertos + '</b> de ' + t.total + ' · ' + pctDe(t) + '%</p>' +
+        (ok
+          ? '<p>' + (certificadoLiberado() ? 'Seu certificado está liberado.' : 'Para liberar o certificado, conclua os dias que faltam e finalize todos os planetas.') + '</p>'
+          : '<p>O mínimo é ' + examMinimo() + '%. Você pode tentar de novo em ' + ((AVAL.intervaloHoras) || 24) + 'h.</p>' + reforcoHTML(t.erradas)) +
+        '<div class="modal-actions">' +
+        (ok && certificadoLiberado() ? '<a class="btn btn-primary" href="#/certificado" data-action="close-modal">Ver meu certificado</a>' : '') +
+        '<button type="button" class="btn ' + (ok && certificadoLiberado() ? 'btn-ghost' : 'btn-primary') + '" data-action="close-modal">Fechar</button></div></div>', 'modal-quiz');
+    });
+  }
+
+  /* ---------- Certificado e post para o LinkedIn ---------- */
+  function textoPost(nome) {
+    return 'Concluí a Trilha do Consultor JG, o onboarding comercial da Jovens Gênios! 🚀\n\n' +
+      'Foram três semanas percorrendo cinco etapas: imersão na JG, cliente e mercado público, prática comercial, campo acompanhado e uma aferição final. ' +
+      'Aprendi como as redes públicas de ensino compram, como conduzir uma boa conversa de discovery e como transformar diagnóstico em aprendizagem de verdade.\n\n' +
+      'Agradeço ao time da Jovens Gênios por cada material, simulação e feedback no caminho. Agora é hora de levar isso para as secretarias de educação. 💜\n\n' +
+      '#JovensGênios #Educação #EdTech #VendasB2G #Onboarding';
+  }
+  function renderCertificado() {
+    var back = '<a class="back" href="#/trilha">' + ic('arrowL') + 'Minha trilha</a>';
+    if (!certificadoLiberado()) {
+      var feitos = DATA.planetas.filter(planetComplete).length, m = examMelhor();
+      return '<section class="wrap page">' + back + '<h1>Certificado</h1>' +
+        '<p class="lead">O certificado é liberado quando você finaliza todos os planetas e atinge pelo menos ' + examMinimo() + '% na avaliação final.</p>' +
+        '<ul class="cert-req">' +
+        '<li class="' + (feitos === DATA.planetas.length ? 'ok' : '') + '">' + ic(feitos === DATA.planetas.length ? 'check' : 'lock') + 'Planetas finalizados: ' + feitos + ' de ' + DATA.planetas.length + '</li>' +
+        '<li class="' + (examAprovado() ? 'ok' : '') + '">' + ic(examAprovado() ? 'check' : 'lock') + 'Avaliação final: ' + (m ? pctDe(m) + '%' : 'ainda não feita') + ' (mínimo ' + examMinimo() + '%)</li>' +
+        '</ul></section>';
+    }
+    var nome = (PERFIL && PERFIL.nome) || sugestaoNome(USER.email);
+    var aprov = EXAM.tentativas.filter(passou).sort(function (a, b) { return a.criado_em < b.criado_em ? -1 : 1; })[0];
+    var quando = new Date(aprov.criado_em).toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' });
+    var selos = DATA.planetas.map(function (p) { return '<span class="cert-planet" title="' + esc(seloNome(p)) + '">' + planetSVG(p, 'cert') + '</span>'; }).join('');
+    var nomes = DATA.planetas.map(function (p) { return p.nome; });
+    var post = textoPost(nome);
+    return '<section class="wrap page cert-page">' + back +
+      '<p class="kicker">Missão cumprida</p><h1>Seu certificado</h1>' +
+      '<p class="lead">Parabéns, ' + esc(nome.split(' ')[0]) + '! Baixe o certificado em PDF e compartilhe a conquista.</p>' +
+      '<div class="g-actions g-actions-left"><button type="button" class="btn btn-primary" data-action="print-cert">' + ic('inbox') + 'Baixar PDF / imprimir</button></div>' +
+      '<div class="cert" id="certificado"><div class="cert-in">' +
+      '<div class="cert-brand"><span class="cert-logo">' + planetSVG(DATA.planetas[0], 'certlogo') + '</span><span>Jovens Gênios</span></div>' +
+      '<p class="cert-kicker">Certificado de conclusão</p>' +
+      '<p class="cert-intro">Certificamos que</p>' +
+      '<p class="cert-name">' + esc(nome) + '</p>' +
+      '<p class="cert-text">concluiu a <strong>' + esc(DATA.config.titulo) + '</strong>, programa de onboarding comercial da Jovens Gênios, ' +
+      'percorrendo as etapas ' + esc(nomes.slice(0, -1).join(', ')) + ' e ' + esc(nomes[nomes.length - 1]) +
+      ', com aproveitamento de <strong>' + pctDe(examMelhor()) + '%</strong> na avaliação final.</p>' +
+      '<div class="cert-planets">' + selos + '</div>' +
+      '<div class="cert-foot"><div class="cert-sign"><span></span>Liderança Comercial · Jovens Gênios</div>' +
+      '<div class="cert-meta">' + esc(quando) + '<br>Código ' + voucherCode(USER.id, 'certificado') + '</div></div>' +
+      '</div></div>' +
+      '<h2 class="section-title">Compartilhe no LinkedIn</h2>' +
+      '<p class="lead">Uma sugestão de post. Edite como quiser, copie e anexe o PDF do certificado.</p>' +
+      '<label class="sr-only" for="postText">Texto do post</label>' +
+      '<textarea id="postText" class="post-text" rows="10">' + esc(post) + '</textarea>' +
+      '<div class="g-actions g-actions-left">' +
+      '<button type="button" class="btn btn-primary" data-action="copy-post">Copiar texto</button>' +
+      '<a class="btn btn-ghost" href="https://www.linkedin.com/feed/?shareActive=true" target="_blank" rel="noopener" data-linkedin>Abrir o LinkedIn<span class="sr-only"> (abre em nova aba)</span></a>' +
+      '</div></section>';
+  }
+  function copyPost() {
+    var t = document.getElementById('postText');
+    if (!t) return;
+    var ok = function () { toast('Texto copiado'); announce('Texto do post copiado.'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t.value).then(ok, function () { t.select(); document.execCommand('copy'); ok(); });
+    else { t.select(); document.execCommand('copy'); ok(); }
+  }
+
   /* ---------- Bloco de questões de cada material ---------- */
   var QZ = null; // tentativa em andamento: { mid, i, acertos, respondida, primeira }
   function openQuiz(mid) {
@@ -782,7 +1172,7 @@
       return '<button type="button" class="qz-opt" data-qz="' + (k + 1) + '"><b aria-hidden="true">' + 'ABCDEF'.charAt(k) + '</b><span>' + esc(o) + '</span></button>';
     }).join('');
     var aviso = (QZ.primeira && QZ.i === 0)
-      ? '<p class="qz-note">Só a primeira tentativa vale estrelas (' + DATA.config.pontos.acerto + ' ★ por acerto). Se sair no meio, ela conta com as respostas dadas até ali.</p>'
+      ? '<p class="qz-note">Só a primeira tentativa vale estrelas: ' + DATA.config.pontos.acerto + ' ★ por acerto, ou ' + DATA.config.pontos.gabarito + ' ★ se acertar todas. Se sair no meio, ela conta com as respostas dadas até ali.</p>'
       : (!QZ.primeira && QZ.i === 0 ? '<p class="qz-note">Modo estudo: esta tentativa não muda as suas estrelas.</p>' : '');
     openModal('<div class="qz">' +
       '<p class="kicker">' + esc(m ? m.titulo : 'Questões') + '</p>' +
@@ -823,29 +1213,37 @@
   }
   /* Registra a primeira tentativa (completa ou interrompida) e atualiza estrelas e card */
   function registerQuiz(z, total) {
-    state.quiz[z.mid] = { acertos: z.acertos, total: total, em: Date.now() };
+    var r = state.quiz[z.mid] = { acertos: z.acertos, total: total, em: Date.now() };
     save();
     logEvent('quiz_respondido', z.mid + ':' + z.acertos + '/' + total);
     renderHeader();
     var y = window.scrollY;
     route(true);
     window.scrollTo(0, y);
-    var pts = z.acertos * DATA.config.pontos.acerto;
+    var pts = quizPts(r);
     if (pts) toast('+' + pts + ' ★');
     announce('Questões registradas: ' + z.acertos + ' de ' + total + '.');
+  }
+  function planetOfMaterial(mid) {
+    var m = MATERIALS.filter(function (x) { return x.id === mid && x.nivel; })[0];
+    return m ? m.nivel.planeta : null;
   }
   function finishQuiz() {
     var z = QZ, total = QUIZ[z.mid].length;
     QZ = null;
     if (z.primeira) registerQuiz(z, total);
+    marcaOfensiva();
     var reg = state.quiz[z.mid];
+    var p = planetOfMaterial(z.mid);
+    var fechou = p && markPlanetIfComplete(p); // este bloco fechou o planeta?
     var titulo = z.acertos === total ? 'Gabaritou!' : (z.acertos / total >= 0.6 ? 'Mandou bem!' : 'Vale revisar o material');
     openModal('<div class="qz qz-end">' +
       '<p class="kicker">Resultado</p><h2 id="modalTitle">' + titulo + '</h2>' +
       '<p class="qz-score"><b>' + z.acertos + '</b> de ' + total + '</p>' +
       (z.primeira
-        ? '<p class="qz-pts">+' + (z.acertos * DATA.config.pontos.acerto) + ' ★</p>'
+        ? '<p class="qz-pts">+' + quizPts(reg) + ' ★' + (z.acertos === total ? ' · bônus de gabarito' : '') + '</p>'
         : '<p>Modo estudo: continua valendo a primeira tentativa (' + reg.acertos + ' de ' + reg.total + ').</p>') +
+      (fechou ? starInvite(p) : '') +
       '<div class="modal-actions"><button type="button" class="btn btn-primary" data-action="close-modal">Fechar</button>' +
       '<button type="button" class="btn btn-ghost" data-quiz="' + esc(z.mid) + '">Refazer para estudar</button></div></div>', 'modal-quiz');
     lastFocus = main.querySelector('[data-quiz="' + z.mid + '"]') || lastFocus;
@@ -853,7 +1251,12 @@
   function abandonQuiz() {
     var z = QZ;
     QZ = null;
-    if (z.primeira && (z.i > 0 || z.respondida)) registerQuiz(z, QUIZ[z.mid].length);
+    if (z.primeira && (z.i > 0 || z.respondida)) {
+      registerQuiz(z, QUIZ[z.mid].length);
+      marcaOfensiva();
+      var p = planetOfMaterial(z.mid);
+      if (p && markPlanetIfComplete(p)) setTimeout(function () { openReward(p); }, 400);
+    }
   }
 
   function togglePreview(btn) {
@@ -888,11 +1291,11 @@
       toast('+' + DATA.config.pontos.nivel + ' ★');
       announce('Nível concluído: mais ' + DATA.config.pontos.nivel + ' estrelas.');
       var p = n.planeta;
-      if (planetDone(p) === p.niveis.length && !state.rewarded[p.id]) {
-        state.rewarded[p.id] = Date.now();
-        save();
-        logEvent('planeta_concluido', p.id);
+      if (markPlanetIfComplete(p)) {
         setTimeout(function () { openReward(p); }, 350);
+      } else if (planetDone(p) === p.niveis.length && !planetComplete(p)) {
+        var info = planetInfo(p);
+        setTimeout(function () { toast('Falta responder ' + (info.quizTotal - info.quiz) + ' bloco(s) de questões para finalizar o planeta'); }, 1200);
       }
     } else {
       announce('Nível desmarcado.');
@@ -931,6 +1334,7 @@
     var root = document.getElementById('modalRoot');
     if (!root.firstChild) return;
     if (QZ) abandonQuiz();
+    EX = null; // avaliação fechada antes de enviar: respostas descartadas
     root.innerHTML = '';
     document.body.classList.remove('has-modal');
     BG.forEach(function (s) { var el = document.querySelector(s); if (el) el.removeAttribute('inert'); });
@@ -953,22 +1357,87 @@
       '<div class="avatar-grid">' + opts + '</div>' +
       '<div class="modal-actions">' + extra + '<button type="button" class="btn btn-ghost" data-action="close-modal">Fechar</button></div>');
   }
+  /* ---------- Planeta finalizado: estrela cadente e recompensa ---------- */
+  /* Registra a conclusão uma única vez; devolve true se o planeta acabou de ser finalizado */
+  function markPlanetIfComplete(p) {
+    if (!planetComplete(p) || state.rewarded[p.id]) return false;
+    state.rewarded[p.id] = Date.now();
+    save();
+    logEvent('planeta_concluido', p.id);
+    renderHeader();
+    return true;
+  }
+  var SHOOTING_STAR = '<svg class="ss-svg" viewBox="0 0 120 60" aria-hidden="true" focusable="false">' +
+    '<defs><linearGradient id="ssTail" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#F5C84C" stop-opacity="0"/><stop offset="1" stop-color="#FFE9A8"/></linearGradient></defs>' +
+    '<path d="M4 44 L92 22" stroke="url(#ssTail)" stroke-width="6" stroke-linecap="round"/>' +
+    '<path d="M98 6l4.6 9.3 10.3 1.5-7.5 7.3 1.8 10.2-9.2-4.8-9.2 4.8 1.8-10.2-7.5-7.3 10.3-1.5z" fill="#F5C84C" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>';
+  /* Convite para pegar a estrela (usado em modais) */
+  function starInvite(p) {
+    return '<div class="star-invite">' +
+      '<button type="button" class="shooting-star" data-action="claim" data-id="' + esc(p.id) + '" aria-label="Pegar a estrela cadente do planeta ' + esc(p.nome) + '">' + SHOOTING_STAR + '</button>' +
+      '<p><strong>Planeta ' + esc(p.nome) + ' finalizado!</strong> Uma estrela cadente apareceu: clique nela para receber a sua recompensa.</p></div>';
+  }
   function openReward(p) {
-    var next = DATA.planetas[p.index + 1];
-    var all = planetsCompleted() === DATA.planetas.length;
     var stars = '';
     for (var i = 0; i < 16; i++) stars += '<i style="--a:' + (i * 22.5) + 'deg;--d:' + ((i % 4) * 0.07) + 's"></i>';
-    var actions = next && !all
-      ? '<a class="btn btn-primary" href="#/planeta/' + esc(next.id) + '" data-action="close-modal">Ir para ' + esc(next.nome) + ic('arrowR') + '</a>'
-      : '<a class="btn btn-primary" href="#/trilha" data-action="close-modal">Ver minha trilha</a>';
     openModal('<div class="burst" aria-hidden="true">' + stars + '</div>' +
       '<div class="reward-planet">' + planetSVG(p, 'reward') + '</div>' +
-      '<p class="kicker">Recompensa</p>' +
-      '<h2 id="modalTitle">' + (all ? 'Trilha concluída!' : 'Planeta ' + esc(p.nome) + ' concluído!') + '</h2>' +
-      '<p>' + (all
-        ? 'Você completou todos os planetas da trilha. Agora é com você em campo!'
-        : 'Você completou os ' + p.niveis.length + ' níveis deste planeta e conquistou o selo <strong>' + esc(seloNome(p)) + '</strong>.') + '</p>' +
-      '<div class="modal-actions">' + actions + '<button type="button" class="btn btn-ghost" data-action="close-modal">Continuar aqui</button></div>');
+      '<p class="kicker">Planeta finalizado</p>' +
+      '<h2 id="modalTitle">Planeta ' + esc(p.nome) + ' finalizado!</h2>' +
+      '<p>Você concluiu todos os dias e questões deste planeta e conquistou o selo <strong>' + esc(seloNome(p)) + '</strong>.</p>' +
+      (state.recompensas[p.id] ? '' : starInvite(p)) +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-action="close-modal">Depois</button></div>');
+  }
+  function rewardIcon(rc) {
+    if (rc.tipo === 'vale' && /caf/i.test(rc.titulo)) {
+      return '<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M14 26h32v14a14 14 0 0 1-14 14h-4a14 14 0 0 1-14-14z" fill="#F5C84C"/><path d="M46 30h4a7 7 0 0 1 0 14h-5" fill="none" stroke="#F5C84C" stroke-width="4"/><path d="M24 10c-3 4 3 6 0 10M32 8c-3 4 3 6 0 10M40 10c-3 4 3 6 0 10" fill="none" stroke="#C3A7EF" stroke-width="3" stroke-linecap="round"/><rect x="10" y="54" width="40" height="4" rx="2" fill="#8040C0"/></svg>';
+    }
+    if (rc.tipo === 'vale') {
+      return '<svg viewBox="0 0 64 64" aria-hidden="true"><rect x="10" y="26" width="44" height="30" rx="4" fill="#8040C0"/><rect x="7" y="18" width="50" height="11" rx="3" fill="#C3A7EF"/><rect x="28" y="18" width="8" height="38" fill="#F5C84C"/><path d="M32 18c-6-10-18-8-14 0M32 18c6-10 18-8 14 0" fill="none" stroke="#F5C84C" stroke-width="4" stroke-linecap="round"/></svg>';
+    }
+    return '<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 6l7 14 15 2-11 11 3 15-14-7-14 7 3-15L10 22l15-2z" fill="#F5C84C" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="50" r="4" fill="#C3A7EF"/><circle cx="54" cy="46" r="3" fill="#3CC3B5"/><circle cx="50" cy="8" r="2.5" fill="#fff"/></svg>';
+  }
+  /* Código curto do vale, para a liderança conferir */
+  function voucherCode(uid, pid) {
+    var s = String(uid || 'local') + '|' + pid, h = 0;
+    for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return 'JG-' + h.toString(36).toUpperCase().slice(-5);
+  }
+  var ENTREGAS = {}; // vales já entregues pela liderança { planetaId: data }
+  function rewardStatus(p) {
+    var rc = p.recompensa;
+    if (!rc || rc.tipo !== 'vale') return '';
+    return ENTREGAS[p.id] ? 'Entregue em ' + dataHora(ENTREGAS[p.id]) : 'A retirar com a liderança';
+  }
+  function claimReward(pid) {
+    var p = DATA.planetas.filter(function (x) { return x.id === pid; })[0];
+    if (!p || !planetComplete(p)) return;
+    var rc = p.recompensa || { tipo: 'estrelas', valor: 0, titulo: 'Estrela cadente', descricao: 'Parabéns por finalizar o planeta!' };
+    var nova = !state.recompensas[p.id];
+    if (nova) {
+      state.recompensas[p.id] = Date.now();
+      save();
+      logEvent('recompensa', p.id);
+      renderHeader();
+      if (rc.tipo === 'estrelas' && rc.valor) toast('+' + rc.valor + ' ★');
+    }
+    var y = window.scrollY;
+    route(true);
+    window.scrollTo(0, y);
+    var next = DATA.planetas[p.index + 1];
+    var acao = next
+      ? '<a class="btn btn-primary" href="#/planeta/' + esc(next.id) + '" data-action="close-modal">Ir para ' + esc(next.nome) + ic('arrowR') + '</a>'
+      : (certificadoLiberado() ? '<a class="btn btn-primary" href="#/certificado" data-action="close-modal">Ver meu certificado</a>'
+        : '<a class="btn btn-primary" href="#/trilha" data-action="close-modal">Ver minha trilha</a>');
+    openModal('<div class="reward-reveal">' +
+      '<div class="reward-icon">' + rewardIcon(rc) + '</div>' +
+      '<p class="kicker">Estrela cadente · ' + esc(p.nome) + '</p>' +
+      '<h2 id="modalTitle">' + esc(rc.titulo) + '</h2>' +
+      '<p>' + esc(rc.descricao || '') + '</p>' +
+      (rc.tipo === 'vale'
+        ? '<div class="voucher"><span>Código do vale</span><b>' + voucherCode(USER && USER.id, p.id) + '</b><small>' + esc(rewardStatus(p)) + '</small></div>'
+        : '') +
+      '<div class="modal-actions">' + acao + '<button type="button" class="btn btn-ghost" data-action="close-modal">Fechar</button></div></div>');
   }
   function confirmReset() {
     openModal('<p class="kicker">Atenção</p><h2 id="modalTitle">Zerar o progresso?</h2>' +
@@ -990,6 +1459,14 @@
     if (qz) { openQuiz(qz.getAttribute('data-quiz')); return; }
     var qo = t.closest('[data-qz]');
     if (qo) { answerQuiz(qo); return; }
+    var ex = t.closest('[data-ex]');
+    if (ex && EX) { pickExam(ex); return; }
+    var li = t.closest('[data-linkedin]');
+    if (li) {
+      var txt = document.getElementById('postText');
+      li.href = 'https://www.linkedin.com/feed/?shareActive=true' + (txt ? '&text=' + encodeURIComponent(txt.value) : '');
+      return;
+    }
     if (t.hasAttribute && t.hasAttribute('data-backdrop')) { closeModal(); return; }
     var a = t.closest('[data-action]');
     if (!a) return;
@@ -1019,6 +1496,16 @@
       case 'reset-pass': resetPasswordFor(a.getAttribute('data-id')); break;
       case 'csv': downloadCsv(); break;
       case 'quiz-next': nextQuiz(); break;
+      case 'claim': claimReward(a.getAttribute('data-id')); break;
+      case 'exam-start': startExam(); break;
+      case 'exam-prev': examGo(-1); break;
+      case 'exam-next': examGo(1); break;
+      case 'exam-review': examReview(); break;
+      case 'exam-goto': EX.i = +a.getAttribute('data-i'); renderExamStep(); break;
+      case 'exam-send': sendExam(); break;
+      case 'copy-post': copyPost(); break;
+      case 'print-cert': window.print(); break;
+      case 'deliver': toggleEntrega(a.getAttribute('data-uid'), a.getAttribute('data-pid'), a.getAttribute('data-on') === '1'); break;
     }
   });
   // Clique com o botão do meio também conta como material aberto
@@ -1210,7 +1697,10 @@
     main.innerHTML = '<p class="loading">Carregando a sua trilha…</p>';
     Promise.all([
       sb.from('perfis').select('id,email,nome,gestor').eq('id', user.id).maybeSingle(),
-      sb.from('progresso').select('estado').eq('usuario_id', user.id).maybeSingle()
+      sb.from('progresso').select('estado').eq('usuario_id', user.id).maybeSingle(),
+      // tabelas da versão 2 (avaliação e vales): se ainda não existirem, o resto funciona
+      sb.from('avaliacoes').select('acertos,total,erradas,criado_em').eq('usuario_id', user.id).order('criado_em', { ascending: false }),
+      sb.from('recompensas_entregues').select('planeta_id,entregue_em').eq('usuario_id', user.id)
     ]).then(function (res) {
       if (USER !== user) return; // saiu da conta no meio do carregamento
       var err = res[0].error || res[1].error;
@@ -1219,6 +1709,9 @@
         return;
       }
       PERFIL = res[0].data || { id: user.id, email: user.email, nome: null, gestor: false };
+      EXAM = { tentativas: res[2].error ? [] : (res[2].data || []), erro: res[2].error ? res[2].error.message : null };
+      ENTREGAS = {};
+      (res[3].data || []).forEach(function (e) { ENTREGAS[e.planeta_id] = e.entregue_em; });
       var remote = res[1].data ? normalize(res[1].data.estado) : null;
       var legacy = readState(STORE_KEY); // progresso de antes do login, neste navegador
       var base = remote || readState(storeKey()) || legacy || defaultState();
@@ -1234,6 +1727,7 @@
       applyFont();
       renderHeader();
       route();
+      registrarEntrada();
       if (!PERFIL.nome) askName();
     });
   }
@@ -1289,16 +1783,25 @@
     Promise.all([
       sb.from('perfis').select('id,email,nome,gestor,criado_em'),
       sb.from('progresso').select('usuario_id,estado,atualizado_em'),
-      sb.from('ultimo_acesso').select('usuario_id,ultimo')
+      sb.from('ultimo_acesso').select('usuario_id,ultimo'),
+      sb.from('avaliacoes').select('usuario_id,acertos,total,erradas,criado_em').order('criado_em', { ascending: false }),
+      sb.from('recompensas_entregues').select('usuario_id,planeta_id,entregue_em')
     ]).then(function (res) {
       var err = res[0].error || res[1].error || res[2].error;
       if (err) throw err;
-      var prog = {}, last = {};
+      var prog = {}, last = {}, aval = {}, entr = {};
       res[1].data.forEach(function (r) { prog[r.usuario_id] = r; });
       res[2].data.forEach(function (r) { last[r.usuario_id] = r.ultimo; });
+      (res[3].data || []).forEach(function (r) { (aval[r.usuario_id] = aval[r.usuario_id] || []).push(r); });
+      (res[4].data || []).forEach(function (r) { (entr[r.usuario_id] = entr[r.usuario_id] || {})[r.planeta_id] = r.entregue_em; });
       GESTOR_ROWS = res[0].data.map(function (p) {
         var st = normalize(prog[p.id] && prog[p.id].estado);
-        return { perfil: p, estado: st, stats: statsOf(st), ultimo: last[p.id] || (prog[p.id] && prog[p.id].atualizado_em) || null };
+        var vales = DATA.planetas.filter(function (pl) { return pl.recompensa && pl.recompensa.tipo === 'vale' && st.recompensas[pl.id]; });
+        return {
+          perfil: p, estado: st, stats: statsOf(st), ultimo: last[p.id] || (prog[p.id] && prog[p.id].atualizado_em) || null,
+          aval: aval[p.id] || [], entregas: entr[p.id] || {},
+          valesPendentes: vales.filter(function (pl) { return !(entr[p.id] || {})[pl.id]; }).length
+        };
       }).sort(function (a, b) { return nomeDe(a.perfil).localeCompare(nomeDe(b.perfil), 'pt-BR'); });
       if (uid) renderGestorPessoa(uid); else renderGestorLista();
     }).catch(function (e) {
@@ -1312,7 +1815,8 @@
     if (!box) return;
     var rows = GESTOR_ROWS, n = rows.length;
     var media = n ? Math.round(rows.reduce(function (s, r) { return s + r.stats.pct; }, 0) / n) : 0;
-    var concluiram = rows.filter(function (r) { return r.stats.done === r.stats.total; }).length;
+    var concluiram = rows.filter(function (r) { return r.stats.planetas === DATA.planetas.length && examAprovado(r.aval); }).length;
+    var pendentes = rows.reduce(function (s, r) { return s + r.valesPendentes; }, 0);
     var semana = rows.filter(function (r) { return r.ultimo && Date.now() - new Date(r.ultimo).getTime() < 7 * 864e5; }).length;
     var body = rows.map(function (r) {
       var s = r.stats, nome = nomeDe(r.perfil);
@@ -1323,17 +1827,20 @@
         '<td>' + s.done + '/' + s.total + '</td>' +
         '<td>' + s.opened + '/' + s.matTotal + '</td>' +
         '<td>' + (s.respondidas ? s.acertos + '/' + s.respondidas + ' <span class="g-email">' + Math.round(s.acertos / s.respondidas * 100) + '% · ' + s.blocos + (s.blocos === 1 ? ' bloco' : ' blocos') + '</span>' : '—') + '</td>' +
-        '<td>' + esc(seloNome(s.selo)) + '</td>' +
+        '<td>🔥 ' + s.ofensiva + '</td>' +
+        '<td>' + (r.aval.length ? pctDe(examMelhor(r.aval)) + '%' + (examAprovado(r.aval) ? ' ✓' : '') + ' <span class="g-email">' + r.aval.length + (r.aval.length === 1 ? ' tentativa' : ' tentativas') + '</span>' : '—') + '</td>' +
+        '<td>' + esc(seloNome(s.selo)) + (r.valesPendentes ? ' <span class="g-flag">' + r.valesPendentes + (r.valesPendentes === 1 ? ' vale a entregar' : ' vales a entregar') + '</span>' : '') + '</td>' +
         '<td>' + dataHora(r.ultimo) + '</td></tr>';
     }).join('');
     box.innerHTML = '<p class="kicker">Liderança</p><h1>Painel do gestor</h1>' +
       '<p class="lead">O andamento de cada pessoa na trilha. Clique no nome para ver o histórico com datas.</p>' +
       '<div class="g-cards">' + statCard(n, n === 1 ? 'pessoa com acesso' : 'pessoas com acesso') + statCard(media + '%', 'média de conclusão') +
-      statCard(concluiram, 'concluíram a trilha') + statCard(semana, 'acessaram nos últimos 7 dias') + '</div>' +
+      statCard(concluiram, 'com certificado') + statCard(semana, 'acessaram nos últimos 7 dias') +
+      statCard(pendentes, pendentes === 1 ? 'vale a entregar' : 'vales a entregar') + '</div>' +
       (n
         ? '<div class="g-actions"><button type="button" class="btn btn-ghost" data-action="csv">Baixar planilha (CSV)</button></div>' +
           '<div class="table-wrap"><table class="g-table"><caption class="sr-only">Progresso por pessoa</caption>' +
-          '<thead><tr><th scope="col">Pessoa</th><th scope="col">Progresso</th><th scope="col">Dias</th><th scope="col">Materiais</th><th scope="col">Questões</th><th scope="col">Selo</th><th scope="col">Último acesso</th></tr></thead>' +
+          '<thead><tr><th scope="col">Pessoa</th><th scope="col">Progresso</th><th scope="col">Dias</th><th scope="col">Materiais</th><th scope="col">Questões</th><th scope="col">Ofensiva</th><th scope="col">Avaliação</th><th scope="col">Selo</th><th scope="col">Último acesso</th></tr></thead>' +
           '<tbody>' + body + '</tbody></table></div>'
         : '<div class="empty">Ninguém entrou na trilha ainda. Assim que alguém fizer o primeiro acesso, aparece aqui.</div>');
   }
@@ -1354,6 +1861,10 @@
         return p ? 'Concluiu o planeta ' + p.nome + ' e ganhou o selo ' + seloNome(p) : 'Concluiu um planeta';
       case 'progresso_zerado': return 'Zerou o próprio progresso';
       case 'senha_redefinida': return 'A liderança cadastrou uma nova senha';
+      case 'recompensa':
+        p = DATA.planetas.filter(function (x) { return x.id === ev.ref; })[0];
+        return 'Pegou a estrela cadente' + (p ? ' de ' + p.nome + (p.recompensa ? ': ' + p.recompensa.titulo : '') : '');
+      case 'avaliacao': return 'Fez a avaliação final: ' + String(ev.ref || '').replace('/', ' de ') + ' acertos';
       case 'quiz_respondido':
         var partes = String(ev.ref || '').split(':');
         m = MATERIALS.filter(function (x) { return x.id === partes[0]; })[0];
@@ -1370,20 +1881,53 @@
     if (!r) { box.innerHTML = back + '<h1>Pessoa não encontrada</h1>'; return; }
     var s = r.stats, st = r.estado;
     var planetas = DATA.planetas.map(function (pl) {
-      var d = pl.niveis.filter(function (n) { return st.done[n.id]; }).length;
+      var inf = planetInfo(pl, st), fim = planetCompleteFor(pl, st);
       return '<div class="prow">' +
         '<span class="prow-planet">' + planetSVG(pl, 'g' + pl.index) + '</span>' +
         '<span><strong>' + esc(pl.nome) + '</strong><span class="small">' + esc(pl.periodo) + '</span>' +
-        progressBar(d, pl.niveis.length, 'Níveis concluídos em ' + pl.nome) + '</span>' +
-        '<span class="prow-count">' + d + '/' + pl.niveis.length + ' níveis</span></div>';
+        progressBar(inf.dias + inf.quiz, inf.diasTotal + inf.quizTotal, 'Progresso em ' + pl.nome) + '</span>' +
+        '<span class="prow-count">' + (fim ? '✓ finalizado' : inf.dias + '/' + inf.diasTotal + ' dias' + (inf.quizTotal ? ' · ' + inf.quiz + '/' + inf.quizTotal + ' questões' : '')) + '</span></div>';
     }).join('');
+    // vales das estrelas cadentes: o gestor marca quando entregou
+    var vales = DATA.planetas.filter(function (pl) { return pl.recompensa && pl.recompensa.tipo === 'vale' && st.recompensas[pl.id]; });
+    var valesHTML = vales.length
+      ? '<h2 class="section-title">Vales para entregar</h2><div class="table-wrap"><table class="g-table"><caption class="sr-only">Vales</caption>' +
+        '<thead><tr><th scope="col">Vale</th><th scope="col">Código</th><th scope="col">Pegou em</th><th scope="col">Situação</th></tr></thead><tbody>' +
+        vales.map(function (pl) {
+          var ent = r.entregas[pl.id];
+          return '<tr><td><strong>' + esc(pl.recompensa.titulo) + '</strong><span class="g-email">' + esc(pl.nome) + '</span></td>' +
+            '<td>' + voucherCode(r.perfil.id, pl.id) + '</td>' +
+            '<td>' + dataHora(new Date(st.recompensas[pl.id]).toISOString()) + '</td>' +
+            '<td>' + (ent
+              ? 'Entregue em ' + dataHora(ent) + ' <button type="button" class="btn btn-ghost btn-sm" data-action="deliver" data-uid="' + esc(r.perfil.id) + '" data-pid="' + esc(pl.id) + '" data-on="0">Desfazer</button>'
+              : '<button type="button" class="btn btn-primary btn-sm" data-action="deliver" data-uid="' + esc(r.perfil.id) + '" data-pid="' + esc(pl.id) + '" data-on="1">Marcar como entregue</button>') +
+            '</td></tr>';
+        }).join('') + '</tbody></table></div>'
+      : '';
+    var avalHTML = r.aval.length
+      ? '<h2 class="section-title">Avaliação final</h2><div class="table-wrap"><table class="g-table"><caption class="sr-only">Tentativas da avaliação</caption>' +
+        '<thead><tr><th scope="col">Quando</th><th scope="col">Acertos</th><th scope="col">Resultado</th><th scope="col">Para reforçar</th></tr></thead><tbody>' +
+        r.aval.map(function (t) {
+          var refs = [];
+          (t.erradas || []).forEach(function (n) {
+            var q = AVAL && AVAL.questoes[n - 1], m = q && MATERIALS.filter(function (x) { return x.id === q.referencia; })[0];
+            if (m && refs.indexOf(m.titulo) === -1) refs.push(m.titulo);
+          });
+          return '<tr><td>' + dataHora(t.criado_em) + '</td><td><strong>' + t.acertos + '/' + t.total + '</strong> (' + pctDe(t) + '%)</td>' +
+            '<td>' + (passou(t) ? '✓ Atingiu o mínimo' : 'Abaixo de ' + examMinimo() + '%') + '</td>' +
+            '<td class="g-wrap">' + (refs.length ? esc(refs.join(' · ')) : '—') + '</td></tr>';
+        }).join('') + '</tbody></table></div>'
+      : '';
     box.innerHTML = back +
       '<p class="kicker">Acompanhamento</p><h1>' + esc(nomeDe(r.perfil)) + '</h1>' +
       '<p class="lead">' + esc(r.perfil.email) + ' · último acesso: ' + dataHora(r.ultimo) + '</p>' +
       '<div class="g-actions g-actions-left"><button type="button" class="btn btn-ghost" data-action="reset-pass" data-id="' + esc(r.perfil.id) + '">Cadastrar nova senha</button></div>' +
       '<div class="g-cards">' + statCard(s.pct + '%', 'da trilha concluída') + statCard(s.done + '/' + s.total, 'dias concluídos') +
-      statCard(s.opened + '/' + s.matTotal, 'materiais abertos') + statCard(seloNome(s.selo), 'selo atual') + '</div>' +
+      statCard(s.opened + '/' + s.matTotal, 'materiais abertos') + statCard(seloNome(s.selo), 'selo atual') +
+      statCard('🔥 ' + s.ofensiva, 'ofensiva') + statCard(s.pts.toLocaleString('pt-BR'), 'estrelas') + '</div>' +
+      valesHTML +
       '<h2 class="section-title">Planetas</h2><div class="planet-rows">' + planetas + '</div>' +
+      avalHTML +
       (quizIds().length
         ? '<h2 class="section-title">Questões por material</h2><div class="table-wrap"><table class="g-table"><caption class="sr-only">Acertos por material</caption>' +
           '<thead><tr><th scope="col">Material</th><th scope="col">Dia</th><th scope="col">Acertos</th><th scope="col">Quando</th></tr></thead><tbody>' +
@@ -1448,11 +1992,23 @@
     });
   }
 
+  function toggleEntrega(uid, pid, on) {
+    var q = on
+      ? sb.from('recompensas_entregues').insert({ usuario_id: uid, planeta_id: pid })
+      : sb.from('recompensas_entregues').delete().eq('usuario_id', uid).eq('planeta_id', pid);
+    q.then(function (r) {
+      if (r.error) { toast('Não foi possível salvar: ' + r.error.message); return; }
+      toast(on ? 'Vale marcado como entregue' : 'Entrega desfeita');
+      loadGestor(uid);
+    });
+  }
+
   function downloadCsv() {
-    var linhas = [['Nome', 'E-mail', 'Progresso (%)', 'Dias concluídos', 'Total de dias', 'Materiais abertos', 'Blocos de questões respondidos', 'Acertos', 'Questões respondidas', 'Selo', 'Último acesso']];
+    var linhas = [['Nome', 'E-mail', 'Progresso (%)', 'Dias concluídos', 'Total de dias', 'Materiais abertos', 'Blocos de questões respondidos', 'Acertos', 'Questões respondidas', 'Estrelas', 'Ofensiva (dias úteis)', 'Planetas finalizados', 'Avaliação final (%)', 'Vales a entregar', 'Selo', 'Último acesso']];
     GESTOR_ROWS.forEach(function (r) {
       var s = r.stats;
-      linhas.push([nomeDe(r.perfil), r.perfil.email, s.pct, s.done, s.total, s.opened, s.blocos, s.acertos, s.respondidas, seloNome(s.selo), r.ultimo ? dataHora(r.ultimo) : '']);
+      linhas.push([nomeDe(r.perfil), r.perfil.email, s.pct, s.done, s.total, s.opened, s.blocos, s.acertos, s.respondidas, s.pts, s.ofensiva, s.planetas,
+        r.aval.length ? pctDe(examMelhor(r.aval)) : '', r.valesPendentes, seloNome(s.selo), r.ultimo ? dataHora(r.ultimo) : '']);
     });
     var csv = linhas.map(function (l) {
       return l.map(function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; }).join(';');
@@ -1469,7 +2025,7 @@
 
   /* ---------- Início: com login, a trilha só abre depois de entrar ---------- */
   function start() {
-    if (!LOGIN_ON) { renderHeader(); route(); return; }
+    if (!LOGIN_ON) { renderHeader(); route(); registrarEntrada(); return; }
     if (!sb) {
       showError('<p>Não foi possível carregar o sistema de login. Confira a internet e recarregue a página.</p>');
       return;
@@ -1535,6 +2091,13 @@
     return d;
   }
 
+  /* Perguntas da avaliação final (sem gabarito) */
+  function loadAval() {
+    return fetch('data/avaliacao.json', { cache: 'no-cache' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { if (d && Array.isArray(d.questoes)) AVAL = d; })
+      .catch(function () { /* sem avaliação: o dia mostra o aviso */ });
+  }
   /* Questões ficam em data/questoes.json (opcional). Questão mal preenchida é ignorada. */
   function loadQuiz() {
     return fetch('data/questoes.json', { cache: 'no-cache' })
@@ -1577,7 +2140,7 @@
         showError('<p>O arquivo <code>data/trilha.json</code> tem um erro de digitação. Confira vírgulas, aspas e chaves perto do ponto indicado abaixo.</p><p><code>' + esc(err.message) + '</code></p><p>Dica: cole o conteúdo do arquivo em <strong>jsonlint.com</strong> para encontrar a linha exata.</p>');
         return;
       }
-      return loadQuiz().then(start);
+      return Promise.all([loadQuiz(), loadAval()]).then(start);
     })
     .catch(function () {
       showError('<p>O arquivo <code>data/trilha.json</code> não foi encontrado ou não pôde ser lido.</p><p>Se você abriu o <code>index.html</code> direto do computador (dando dois cliques), o navegador bloqueia a leitura do arquivo. Publique o site (GitHub Pages ou Vercel) ou use um servidor local, como explicado no LEIA-ME.</p>');
