@@ -25,7 +25,7 @@
           "atividade": "Ler os materiais e gravar o pitch de 30 segundos.",
           "entregavel": "Áudio do pitch (25 a 35 segundos).",
           "materiais": [
-            { "id": "quem-e-a-jg", "titulo": "Quem é a Jovens Gênios", "formato": "PPT", "descricao": "História, missão, números e jeito de trabalhar da JG.", "link": "https://drive.google.com/file/d/1CLOkaIISfeQwxTvpOChji9jNRHabsyCg/view", "video": "" },
+            { "id": "quem-e-a-jg", "titulo": "O que é a Jovens Gênios", "formato": "PPT", "descricao": "História, missão, números e jeito de trabalhar da JG.", "link": "https://drive.google.com/file/d/1CLOkaIISfeQwxTvpOChji9jNRHabsyCg/view", "video": "" },
             { "id": "pitch-30-segundos", "titulo": "Pitch de 30 segundos", "formato": "Documento", "descricao": "Estrutura e exemplo do pitch curto para abrir qualquer conversa.", "link": "https://drive.google.com/file/d/1FLEI66WqfKQqXIYYW0-ompDEvAOR7JRZ/view", "video": "" },
             { "id": "pitch-base-b2g", "titulo": "Pitch Base Comercial B2G", "formato": "PDF", "descricao": "Narrativa base para apresentar a JG a secretarias e prefeituras.", "link": "https://drive.google.com/file/d/1SNM8zeqQHhHRFoVwsP3NNRuRjDp6Bx2n/view", "video": "" }
           ]
